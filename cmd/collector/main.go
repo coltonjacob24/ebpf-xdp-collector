@@ -184,7 +184,7 @@ func reportStats(
 		"queued=%d\n" +
 		"queue_dropped=%d\n" +
 		"influx_written=%d\n" +
-		"influx_write_dropped=%d\n"
+		"influx_write_dropped=%d\n" +
 		"influx_write_errors=%d\n",
 		label,
 		xdpStats.PacketsSeen,
