@@ -9,6 +9,7 @@ struct xdp_stats {
     __u64 packets_parsed;
     __u64 ringbuf_reserve_failed;
     __u64 events_submitted;
+    __u64 parse_failed;
 };
 
 /*
@@ -42,8 +43,12 @@ int xdp_collector(struct xdp_md *ctx)
 
     struct parsed_packet packet = {};
 
-    if (!parse_ipv4_packet(data, data_end, &packet))
+    if (!parse_ipv4_packet(data, data_end, &packet)) {
+        if (counter)
+            counter->parse_failed++;
+        
         return XDP_PASS;
+    }
 
     if (counter)
         counter->packets_parsed++;
