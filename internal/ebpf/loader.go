@@ -110,6 +110,10 @@ func (l *Loader) Start(ctx context.Context, handler func([]byte)) error {
 func (l *Loader) Stats() (XDPStats, error) {
 	var result XDPStats
 
+	if l == nil || l.objs == nil || l.objs.Stats == nil {
+        return result, errors.New("XDP stats map is unavailable")
+    }
+
 	possibleCPUs, err := ebpf.PossibleCPU()
 	if err != nil {
 		return result, fmt.Errorf("get possible CPU count: %w", err)
