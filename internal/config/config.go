@@ -18,9 +18,9 @@ type InfluxConfig struct {
 	FlushInterval time.Duration `yaml:"flush_interval"`
 }
 type Config struct {
-	Interface string       `yaml:"interface"`
-	Influx    InfluxConfig `yaml:"influx"`
-	LogLevel  string       `yaml:"log_level"`
+	Interfaces []string     `yaml:"interface"`
+	Influx     InfluxConfig `yaml:"influx"`
+	LogLevel   string       `yaml:"log_level"`
 }
 
 func Load(filePath string) (*Config, error) {
@@ -35,8 +35,14 @@ func Load(filePath string) (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config file: %w", err)
 	}
 
-	if cfg.Interface == "" {
+	if len(cfg.Interfaces) == 0 {
 		return nil, fmt.Errorf("interface must be configured")
+	}
+
+	for i, iface := range cfg.Interfaces {
+		if iface == "" {
+			return nil, fmt.Errorf("interface at index %d is empty", i)
+		}
 	}
 
 	if url := os.Getenv("INFLUX_URL"); url != "" {

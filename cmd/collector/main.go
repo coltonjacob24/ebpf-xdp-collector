@@ -36,7 +36,7 @@ func run() error {
 	)
 	defer stopSignal()
 
-	loader, err := ebpf.NewLoader(cfg.Interface)
+	loader, err := ebpf.NewLoader(cfg.Interfaces)
 	if err != nil {
 		return fmt.Errorf("create eBPF loader: %w", err)
 	}
@@ -54,7 +54,10 @@ func run() error {
 
 	proc := processor.New(writer)
 
-	log.Printf("starting metadata collector on interface %s", cfg.Interface)
+	log.Printf(
+		"starting metadata collector on interfaces: %v",
+		cfg.Interfaces,
+	)
 
 	startDone := make(chan error, 1)
 	go func() {
@@ -97,19 +100,19 @@ collection:
 	writerStats := writer.Stats()
 
 	log.Printf(
-		"---SHUTDOWN---\n" +
-		"xdp_seen=%d\n" +
-		"xdp_parsed=%d\n" +
-		"ringbuf_reserve_failed=%d " +
-		"events_submitted=%d\n" +
-		"events_received=%d\n" +
-		"parse_errors=%d\n" +
-		"processor_write_errors=%d\n" +
-		"queued=%d\n" +
-		"queue_dropped=%d\n" +
-		"influx_written=%d\n" +
-		"influx_write_dropped=%d\n" +
-		"influx_write_errors=%d\n",
+		"---SHUTDOWN---\n"+
+			"xdp_seen=%d\n"+
+			"xdp_parsed=%d\n"+
+			"ringbuf_reserve_failed=%d "+
+			"events_submitted=%d\n"+
+			"events_received=%d\n"+
+			"parse_errors=%d\n"+
+			"processor_write_errors=%d\n"+
+			"queued=%d\n"+
+			"queue_dropped=%d\n"+
+			"influx_written=%d\n"+
+			"influx_write_dropped=%d\n"+
+			"influx_write_errors=%d\n",
 		finalXDPStats.PacketsSeen,
 		finalXDPStats.PacketsParsed,
 		finalXDPStats.RingbufReserveFailed,
@@ -173,19 +176,19 @@ func reportStats(
 	writerStats := writer.Stats()
 
 	log.Printf(
-		"%s:\n" +
-		"xdp_seen=%d\n" +
-		"xdp_parsed=%d\n" +
-		"ringbuf_reserve_failed=%d\n" +
-		"events_submitted=%d\n" +
-		"events_received=%d\n" +
-		"parse_errors=%d\n" +
-		"processor_write_errors=%d\n" +
-		"queued=%d\n" +
-		"queue_dropped=%d\n" +
-		"influx_written=%d\n" +
-		"influx_write_dropped=%d\n" +
-		"influx_write_errors=%d\n",
+		"%s:\n"+
+			"xdp_seen=%d\n"+
+			"xdp_parsed=%d\n"+
+			"ringbuf_reserve_failed=%d\n"+
+			"events_submitted=%d\n"+
+			"events_received=%d\n"+
+			"parse_errors=%d\n"+
+			"processor_write_errors=%d\n"+
+			"queued=%d\n"+
+			"queue_dropped=%d\n"+
+			"influx_written=%d\n"+
+			"influx_write_dropped=%d\n"+
+			"influx_write_errors=%d\n",
 		label,
 		xdpStats.PacketsSeen,
 		xdpStats.PacketsParsed,

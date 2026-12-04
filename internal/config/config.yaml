@@ -1,4 +1,6 @@
-interface: veth-xdp
+interfaces: 
+  - ens224
+  - ens256
 log_level: info
 influx:
   url: http://localhost:8181

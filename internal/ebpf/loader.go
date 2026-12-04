@@ -15,7 +15,7 @@ import (
 
 type Loader struct {
 	objs         *xdpObjects
-	link         link.Link
+	links        []link.Link
 	reader       *ringbuf.Reader
 	readerClose  sync.Once
 	closeErr     error
@@ -30,12 +30,17 @@ type XDPStats struct {
 	EventsSubmitted      uint64
 }
 
-func NewLoader(iface string) (*Loader, error) {
+func NewLoader(interfaces []string) (*Loader, error) {
+	if len(interfaces) == 0 {
+		return nil, errors.New("at least one interface is required")
+	}
+
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock limit: %w", err)
 	}
 
 	objs := &xdpObjects{}
+
 	opts := &ebpf.CollectionOptions{
 		Programs: ebpf.ProgramOptions{
 			LogLevel:     ebpf.LogLevelBranch | ebpf.LogLevelInstruction,
@@ -46,37 +51,57 @@ func NewLoader(iface string) (*Loader, error) {
 	if err := loadXdpObjects(objs, opts); err != nil {
 		var verifierErr *ebpf.VerifierError
 		if errors.As(err, &verifierErr) {
-			return nil, fmt.Errorf("Load eBPF objects:\n%+v", verifierErr)
+			return nil, fmt.Errorf("load eBPF objects:\n%+v", verifierErr)
 		}
 		return nil, fmt.Errorf("load eBPF objects: %w", err)
 	}
 
-	networkInterface, err := net.InterfaceByName(iface)
-	if err != nil {
-		_ = objs.Close()
-		return nil, fmt.Errorf("get interface index for %s: %w", iface, err)
-	}
-
-	attached, err := link.AttachXDP(link.XDPOptions{
-		Program:   objs.XdpCollector,
-		Interface: networkInterface.Index,
-		Flags:     link.XDPGenericMode,
-	})
-	if err != nil {
-		_ = objs.Close()
-		return nil, fmt.Errorf("attach XDP program: %w", err)
-	}
-
 	reader, err := ringbuf.NewReader(objs.Events)
 	if err != nil {
-		_ = attached.Close()
 		_ = objs.Close()
 		return nil, fmt.Errorf("create ring buffer reader: %w", err)
 	}
 
+	attachedLinks := make([]link.Link, 0, len(interfaces))
+	seen := make(map[string]bool)
+
+	cleanup := func() {
+		_ = reader.Close()
+		for _, attached := range attachedLinks {
+			_ = attached.Close()
+		}
+		_ = objs.Close()
+	}
+
+	for _, iface := range interfaces {
+		if seen[iface] {
+			cleanup()
+			return nil, fmt.Errorf("interface %q was specified more than once", iface)
+		}
+		seen[iface] = true
+
+		networkInterface, err := net.InterfaceByName(iface)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("find interface %s: %w", iface, err)
+		}
+
+		attached, err := link.AttachXDP(link.XDPOptions{
+			Program:   objs.XdpCollector,
+			Interface: networkInterface.Index,
+			Flags:     link.XDPGenericMode,
+		})
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("attach XDP to %s: %w", iface, err)
+		}
+
+		attachedLinks = append(attachedLinks, attached)
+	}
+
 	return &Loader{
 		objs:   objs,
-		link:   attached,
+		links:  attachedLinks,
 		reader: reader,
 	}, nil
 }
@@ -111,8 +136,8 @@ func (l *Loader) Stats() (XDPStats, error) {
 	var result XDPStats
 
 	if l == nil || l.objs == nil || l.objs.Stats == nil {
-        return result, errors.New("XDP stats map is unavailable")
-    }
+		return result, errors.New("XDP stats map is unavailable")
+	}
 
 	possibleCPUs, err := ebpf.PossibleCPU()
 	if err != nil {
@@ -149,26 +174,36 @@ func (l *Loader) Stop() error {
 	l.closeReader()
 
 	l.linkClose.Do(func() {
-		if l.link != nil {
-			l.linkCloseErr = l.link.Close()
+		var errs []error
+
+		for i, attached := range l.links {
+			if attached == nil {
+				continue
+			}
+
+			if err := attached.Close(); err != nil {
+				errs = append(errs, fmt.Errorf(
+					"detach XDP link %d: %w", i, err,
+				))
+			}
 		}
+
+		l.linkCloseErr = errors.Join(errs...)
 	})
 
 	var errs []error
 
 	if l.closeErr != nil {
-		errs = append(errs, fmt.Errorf("close ring buffer reader: %w", l.closeErr))
+		errs = append(errs, fmt.Errorf(
+			"close ring buffer reader: %w", l.closeErr,
+		))
 	}
 
 	if l.linkCloseErr != nil {
-		errs = append(errs, fmt.Errorf("detach XDP link: %w", l.linkCloseErr))
+		errs = append(errs, l.linkCloseErr)
 	}
 
-	if len(errs) > 0 {
-		return fmt.Errorf("stop eBPF loader: %v", errs)
-	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 // Close releases the eBPF maps and programs.
