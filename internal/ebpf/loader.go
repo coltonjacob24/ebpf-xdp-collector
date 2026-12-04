@@ -28,6 +28,7 @@ type XDPStats struct {
 	PacketsParsed        uint64
 	RingbufReserveFailed uint64
 	EventsSubmitted      uint64
+	ParseFailed          uint64
 }
 
 func NewLoader(interfaces []string) (*Loader, error) {
@@ -157,6 +158,7 @@ func (l *Loader) Stats() (XDPStats, error) {
 		result.PacketsParsed += value.PacketsParsed
 		result.RingbufReserveFailed += value.RingbufReserveFailed
 		result.EventsSubmitted += value.EventsSubmitted
+		result.ParseFailed += value.ParseFailed
 	}
 
 	return result, nil
