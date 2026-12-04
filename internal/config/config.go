@@ -18,7 +18,7 @@ type InfluxConfig struct {
 	FlushInterval time.Duration `yaml:"flush_interval"`
 }
 type Config struct {
-	Interfaces []string     `yaml:"interface"`
+	Interfaces []string     `yaml:"interfaces"`
 	Influx     InfluxConfig `yaml:"influx"`
 	LogLevel   string       `yaml:"log_level"`
 }
