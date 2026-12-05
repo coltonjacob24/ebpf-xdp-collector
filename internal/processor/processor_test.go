@@ -31,6 +31,7 @@ func makeRawEvent() []byte {
 	raw[20] = 6 // protocol (TCP)
 	raw[21] = 0
 	binary.LittleEndian.PutUint16(raw[22:24], 60) // packet length
+	binary.LittleEndian.PutUint32(raw[24:28], 4242)
 
 	return raw
 }
@@ -69,6 +70,10 @@ func TestParseRawEvent(t *testing.T) {
 
 	if event.PktLen != 60 {
 		t.Errorf("unexpected packet length: got %d, want %d", event.PktLen, 60)
+	}
+
+	if event.IfIndex != 4242 {
+		t.Errorf("unexpected interface index: got %d, want 4242", event.IfIndex)
 	}
 }
 
@@ -136,6 +141,14 @@ func TestHandleEventProducesCorrectInfluxMetadata(t *testing.T) {
 
 	if got.Timestamp.IsZero() {
 		t.Error("timestamp should not be zero")
+	}
+
+	if got.IfIndex != 4242 {
+		t.Errorf("interface index = %d, want 4242", got.IfIndex)
+	}
+
+	if got.Interface != "ifindex-4242" {
+		t.Errorf("interface = %q, want %q", got.Interface, "ifindex-4242")
 	}
 }
 
@@ -275,6 +288,7 @@ func TestParseCGeneratedEvent(t *testing.T) {
 		{"destination port", uint64(event.DestPort), 443},
 		{"protocol", uint64(event.Protocol), 6},
 		{"packet length", uint64(event.PktLen), 1500},
+		{"interface index", uint64(event.IfIndex), 4242},
 	}
 
 	for _, check := range checks {
@@ -333,5 +347,9 @@ func TestParseCGeneratedEvent(t *testing.T) {
 
 	if got.Timestamp.IsZero() {
 		t.Error("timestamp should not be zero")
+	}
+
+	if got.IfIndex != 4242 {
+		t.Errorf("interface index = %d, want 4242", got.IfIndex)
 	}
 }
