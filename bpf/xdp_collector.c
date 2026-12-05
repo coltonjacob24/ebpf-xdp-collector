@@ -71,6 +71,7 @@ int xdp_collector(struct xdp_md *ctx)
     e->protocol = packet.protocol;
     e->pad0 = 0;
     e->pkt_len = packet.pkt_len;
+    e->ifindex = ctx->ingress_ifindex;
 
     __builtin_memset(e->pad, 0, sizeof(e->pad));
 

@@ -1,4 +1,3 @@
-
 #include <arpa/inet.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -73,7 +72,12 @@ _Static_assert(
 );
 
 _Static_assert(
-    offsetof(struct packet_event, pad) == 24,
+    offsetof(struct packet_event, ifindex) == 24,
+    "ifindex offset"
+);
+
+_Static_assert(
+    offsetof(struct packet_event, pad) == 28,
     "pad offset"
 );
 
