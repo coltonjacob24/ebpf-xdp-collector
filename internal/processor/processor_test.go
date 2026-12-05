@@ -307,6 +307,8 @@ func TestParseCGeneratedEvent(t *testing.T) {
 		{"protocol", uint64(event.Protocol), 6},
 		{"packet length", uint64(event.PktLen), 1500},
 		{"interface index", uint64(event.IfIndex), 4242},
+		{"VLAN ID", uint64(event.VLANID), 100},
+		{"VLAN tag count", uint64(event.VLANTagCount), 1},
 	}
 
 	for _, check := range checks {
