@@ -32,8 +32,13 @@ type packetWriter interface {
 	Write(event influx.PacketEvent) error
 }
 
+type EventWriter interface {
+	Write(event influx.PacketEvent) error
+}
+
 type Processor struct {
-	writer            packetWriter
+	//writer            packetWriter
+	writer            EventWriter
 	interfaceName     func(uint32) string
 	interfaceNames    sync.Map
 	events            atomic.Uint64
@@ -48,7 +53,21 @@ type Stats struct {
 	WriteErrors uint64
 }
 
-func New(writer packetWriter) *Processor {
+/*
+	func New(writer packetWriter) *Processor {
+		p := &Processor{writer: writer}
+
+		var ts unix.Timespec
+		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
+			monoNS := ts.Sec*int64(time.Second) + ts.Nsec
+			p.wallClockOffsetNS = time.Now().UnixNano() - monoNS
+			p.hasClockOffset = true
+		}
+
+		return p
+	}
+*/
+func New(writer EventWriter) *Processor {
 	p := &Processor{writer: writer}
 
 	var ts unix.Timespec

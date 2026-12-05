@@ -16,6 +16,10 @@ import (
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/processor"
 )
 
+const (
+	discardInfluxWrites = true // Change to false when writing to influxdb
+)
+
 func main() {
 	if err := run(); err != nil {
 		log.Printf("collector stopped: %v", err)
@@ -41,18 +45,28 @@ func run() error {
 		return fmt.Errorf("create eBPF loader: %w", err)
 	}
 
-	writer, err := influx.NewWriter(cfg.Influx)
-	if err != nil {
-		if closeErr := loader.Close(); closeErr != nil {
-			return errors.Join(
-				fmt.Errorf("create InfluxDB writer: %w", err),
-				fmt.Errorf("close eBPF loader: %w", closeErr),
-			)
+	var eventWriter processor.EventWriter
+	var influxWriter *influx.Writer
+
+	if discardInfluxWrites {
+		log.Println("DIAGNOSTIC MODE: InfluxDB writes disabled")
+		eventWriter = processor.NewDiscardWriter()
+	} else {
+		influxWriter, err = influx.NewWriter(cfg.Influx)
+		if err != nil {
+			if closeErr := loader.Close(); closeErr != nil {
+				return errors.Join(
+					fmt.Errorf("create InfluxDB writer: %w", err),
+					fmt.Errorf("close eBPF loader: %w", closeErr),
+				)
+			}
+			return fmt.Errorf("create InfluxDB writer: %w", err)
 		}
-		return fmt.Errorf("create InfluxDB writer: %w", err)
+
+		eventWriter = influxWriter
 	}
 
-	proc := processor.New(writer)
+	proc := processor.New(eventWriter)
 
 	log.Printf(
 		"starting metadata collector on interfaces: %v",
@@ -75,7 +89,7 @@ collection:
 			break collection
 
 		case <-ticker.C:
-			reportStats("periodic", loader, proc, writer)
+			reportStats("periodic", loader, proc, influxWriter)
 		}
 	}
 
@@ -92,12 +106,21 @@ collection:
 		context.Background(),
 		30*time.Second,
 	)
-	writerCloseErr := writer.Close(shutdownCtx)
+	var writerCloseErr error
+
+	if influxWriter != nil {
+		writerCloseErr = influxWriter.Close(shutdownCtx)
+	}
 	cancel()
 
 	// Read userspace counters after the writer has finished flushing.
 	processorStats := proc.Stats()
-	writerStats := writer.Stats()
+
+	var writerStats influx.WriterStats
+
+	if influxWriter != nil {
+		writerStats = influxWriter.Stats()
+	}
 
 	log.Printf(
 		"\n\n---SHUTDOWN---\n"+
@@ -173,7 +196,11 @@ func reportStats(
 	}
 
 	processorStats := proc.Stats()
-	writerStats := writer.Stats()
+	var writerStats influx.WriterStats
+
+	if writer != nil {
+		writerStats = writer.Stats()
+	}
 
 	log.Printf(
 		"%s:\n"+
