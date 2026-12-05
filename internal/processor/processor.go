@@ -90,10 +90,15 @@ func (p *Processor) HandleEvent(raw []byte) {
 		return
 	}
 
-	packetTime := time.Now().UTC()
+	var packetTime time.Time
+
 	if p.hasClockOffset {
-		// Convert the monotonic timestamp to wall clock time.
-		packetTime = time.Unix(0, int64(event.Timestamp)+p.wallClockOffsetNS).UTC()
+		packetTime = time.Unix(
+			0,
+			int64(event.Timestamp)+p.wallClockOffsetNS,
+		).UTC()
+	} else {
+		packetTime = time.Now().UTC()
 	}
 
 	resolver := p.interfaceName
@@ -120,9 +125,11 @@ func (p *Processor) HandleEvent(raw []byte) {
 		p.writeErrors.Add(1)
 	}
 }
+
 func (p *Processor) Stats() Stats {
 	return Stats{Events: p.events.Load(), ParseErrors: p.parseErrors.Load(), WriteErrors: p.writeErrors.Load()}
 }
+
 func parseRawEvent(data []byte) (*rawPacket, error) {
 	if len(data) != packetEventSize {
 		return nil, fmt.Errorf("invalid event size: got %d, want %d", len(data), packetEventSize)

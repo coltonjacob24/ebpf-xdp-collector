@@ -142,7 +142,7 @@ func (w *Writer) run() {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	batch := make([]*influxdb3.Point, 0, w.batchSize)
-	flush := func() {
+	/*flush := func() {
 		if len(batch) == 0 {
 			return
 		}
@@ -163,6 +163,41 @@ func (w *Writer) run() {
 				w.writeDropped.Load(),
 				err,
 			)
+		} else {
+			w.written.Add(pointCount)
+		}
+
+		batch = batch[:0]
+	}*/
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+
+		pointCount := uint64(len(batch))
+		started := time.Now()
+
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			10*time.Second,
+		)
+
+		err := w.client.WritePoints(ctx, batch, w.option)
+		cancel()
+
+		duration := time.Since(started)
+
+		log.Printf(
+			"Influx flush: points=%d duration=%s queue_depth=%d",
+			pointCount,
+			duration,
+			len(w.queue),
+		)
+
+		if err != nil {
+			w.writeErrors.Add(1)
+			w.writeDropped.Add(pointCount)
+			log.Printf("InfluxDB batch write failed: %v", err)
 		} else {
 			w.written.Add(pointCount)
 		}
