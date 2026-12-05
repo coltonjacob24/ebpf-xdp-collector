@@ -21,6 +21,9 @@ int main(void) {
     event.protocol = 6;       /* TCP */
     event.pkt_len = 1500;
     event.ifindex = 4242;
+    event.vlan_id = 100;
+    event.vlan_tag_count = 1;
+    event.pad = 0;
 
     if (fwrite(&event, sizeof(event), 1, stdout) != 1) {
         perror("fwrite");

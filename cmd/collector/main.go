@@ -100,7 +100,7 @@ collection:
 	writerStats := writer.Stats()
 
 	log.Printf(
-		"---SHUTDOWN---\n"+
+		"\n\n---SHUTDOWN---\n"+
 			"xdp_seen=%d\n"+
 			"xdp_parsed=%d\n"+
 			"ringbuf_reserve_failed=%d "+

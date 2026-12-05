@@ -15,14 +15,16 @@ const packetEventSize = 32
 
 // rawPacket mirrors packet_event in bpf/xdp_collector.h.
 type rawPacket struct {
-	Timestamp  uint64
-	SourceIP   uint32
-	DestIP     uint32
-	SourcePort uint16
-	DestPort   uint16
-	Protocol   uint8
-	PktLen     uint16
-	IfIndex    uint32
+	Timestamp    uint64
+	SourceIP     uint32
+	DestIP       uint32
+	SourcePort   uint16
+	DestPort     uint16
+	Protocol     uint8
+	PktLen       uint16
+	IfIndex      uint32
+	VLANID       uint16
+	VLANTagCount uint8
 }
 
 type packetWriter interface {
@@ -93,15 +95,17 @@ func (p *Processor) HandleEvent(raw []byte) {
 	interfaceName := resolver(event.IfIndex)
 
 	packet := influx.PacketEvent{
-		Timestamp:  packetTime,
-		SourceIP:   intToIP(event.SourceIP).String(),
-		DestIP:     intToIP(event.DestIP).String(),
-		SourcePort: event.SourcePort,
-		DestPort:   event.DestPort,
-		Protocol:   protocolToString(event.Protocol),
-		PktLen:     event.PktLen,
-		Interface:  interfaceName,
-		IfIndex:    event.IfIndex,
+		Timestamp:    packetTime,
+		SourceIP:     intToIP(event.SourceIP).String(),
+		DestIP:       intToIP(event.DestIP).String(),
+		SourcePort:   event.SourcePort,
+		DestPort:     event.DestPort,
+		Protocol:     protocolToString(event.Protocol),
+		PktLen:       event.PktLen,
+		Interface:    interfaceName,
+		IfIndex:      event.IfIndex,
+		VLANID:       event.VLANID,
+		VLANTagCount: event.VLANTagCount,
 	}
 	if err := p.writer.Write(packet); err != nil {
 		p.writeErrors.Add(1)
@@ -115,15 +119,16 @@ func parseRawEvent(data []byte) (*rawPacket, error) {
 		return nil, fmt.Errorf("invalid event size: got %d, want %d", len(data), packetEventSize)
 	}
 	return &rawPacket{
-		Timestamp:  binary.LittleEndian.Uint64(data[0:8]),
-		SourceIP:   binary.LittleEndian.Uint32(data[8:12]),
-		DestIP:     binary.LittleEndian.Uint32(data[12:16]),
-		SourcePort: binary.LittleEndian.Uint16(data[16:18]),
-		DestPort:   binary.LittleEndian.Uint16(data[18:20]),
-		Protocol:   data[20],
-		// Byte 21 is explicit alignment padding in the C event structure.
-		PktLen:  binary.LittleEndian.Uint16(data[22:24]),
-		IfIndex: binary.LittleEndian.Uint32(data[24:28]),
+		Timestamp:    binary.LittleEndian.Uint64(data[0:8]),
+		SourceIP:     binary.LittleEndian.Uint32(data[8:12]),
+		DestIP:       binary.LittleEndian.Uint32(data[12:16]),
+		SourcePort:   binary.LittleEndian.Uint16(data[16:18]),
+		DestPort:     binary.LittleEndian.Uint16(data[18:20]),
+		Protocol:     data[20],
+		PktLen:       binary.LittleEndian.Uint16(data[22:24]),
+		IfIndex:      binary.LittleEndian.Uint32(data[24:28]),
+		VLANID:       binary.LittleEndian.Uint16(data[28:30]),
+		VLANTagCount: data[30],
 	}, nil
 }
 func intToIP(ip uint32) net.IP {

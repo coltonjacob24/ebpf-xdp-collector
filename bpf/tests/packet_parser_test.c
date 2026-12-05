@@ -28,7 +28,7 @@ static int failures;
 
 _Static_assert(
     sizeof(struct packet_event) == 32,
-    "packet_event size must be 32"
+    "packet_event must remain 32 bytes"
 );
 
 _Static_assert(
@@ -73,12 +73,22 @@ _Static_assert(
 
 _Static_assert(
     offsetof(struct packet_event, ifindex) == 24,
-    "ifindex offset"
+    "ifindex offset changed"
 );
 
 _Static_assert(
-    offsetof(struct packet_event, pad) == 28,
-    "pad offset"
+    offsetof(struct packet_event, vlan_id) == 28,
+    "vlan_id offset changed"
+);
+
+_Static_assert(
+    offsetof(struct packet_event, vlan_tag_count) == 30,
+    "vlan_tag_count offset changed"
+);
+
+_Static_assert(
+    offsetof(struct packet_event, pad) == 31,
+    "pad offset changed"
 );
 
 struct frame {
@@ -115,6 +125,64 @@ static void init_frame(
     ip->daddr = inet_addr("10.0.0.5");
 
     f->len = sizeof(*eth) + 20 + l4len;
+}
+
+static void write_be16(unsigned char *dst, unsigned short value)
+{
+    value = htons(value);
+    memcpy(dst, &value, sizeof(value));
+}
+
+/*
+ * Build an Ethernet frame with up to two VLAN headers.
+ * tag_protocols identifies each VLAN header's EtherType.
+ * tag_tcis contains each corresponding VLAN TCI.
+ */
+static void init_tagged_frame(
+    struct frame *f,
+    const unsigned short *tag_protocols,
+    const unsigned short *tag_tcis,
+    size_t tag_count,
+    unsigned short inner_proto
+)
+{
+    memset(f, 0, sizeof(*f));
+
+    if (tag_count > 2)
+        return;
+
+    struct ethhdr *eth = (struct ethhdr *)f->data;
+
+    eth->h_proto = htons(
+        tag_count ? tag_protocols[0] : inner_proto
+    );
+
+    size_t offset = sizeof(struct ethhdr);
+
+    for (size_t i = 0; i < tag_count; i++) {
+        write_be16(f->data + offset, tag_tcis[i]);
+
+        unsigned short next_proto =
+            (i + 1 < tag_count)
+                ? tag_protocols[i + 1]
+                : inner_proto;
+
+        write_be16(f->data + offset + 2, next_proto);
+
+        offset += 4;
+    }
+
+    struct iphdr *ip = (struct iphdr *)(f->data + offset);
+
+    ip->version = 4;
+    ip->ihl = 5;
+    ip->ttl = 64;
+    ip->protocol = IPPROTO_ICMP;
+    ip->tot_len = htons(28);
+    ip->saddr = inet_addr("192.168.1.10");
+    ip->daddr = inet_addr("10.0.0.5");
+
+    f->len = offset + 20 + 8;
 }
 
 static int parse(
@@ -413,6 +481,140 @@ static void test_bad_tcp_data_offset_zero_ports(void)
     );
 }
 
+/* Test 11: Untagged packet has no VLAN metadata */
+
+static void test_untagged_vlan_metadata(void)
+{
+    struct frame f;
+    init_frame(&f, IPPROTO_ICMP, 8);
+
+    struct parsed_packet p = {0};
+
+    CHECK(parse(&f, &p), "untagged packet should parse");
+
+    CHECK(
+        p.vlan_id == 0 && p.vlan_tag_count == 0,
+        "untagged packet must have zero VLAN metadata"
+    );
+}
+
+/* Test 12: Single 802.1Q tag */
+
+static void test_vlan_8021q(void)
+{
+    struct frame f;
+
+    const unsigned short protocols[] = { ETH_P_8021Q };
+    const unsigned short tcis[] = { 100 };
+
+    init_tagged_frame(
+        &f, protocols, tcis, 1, ETH_P_IP
+    );
+
+    struct parsed_packet p = {0};
+
+    CHECK(parse(&f, &p), "802.1Q packet should parse");
+
+    CHECK(
+        p.vlan_id == 100 && p.vlan_tag_count == 1,
+        "802.1Q VLAN metadata"
+    );
+}
+
+/* Test 13: Single 802.1ad tag */
+
+static void test_vlan_8021ad(void)
+{
+    struct frame f;
+
+    const unsigned short protocols[] = { ETH_P_8021AD };
+    const unsigned short tcis[] = { 100 };
+
+    init_tagged_frame(
+        &f, protocols, tcis, 1, ETH_P_IP
+    );
+
+    struct parsed_packet p = {0};
+
+    CHECK(parse(&f, &p), "802.1ad packet should parse");
+
+    CHECK(
+        p.vlan_id == 100 && p.vlan_tag_count == 1,
+        "802.1ad VLAN metadata"
+    );
+}
+
+/* Test 14: QinQ uses the innermost VLAN ID */
+
+static void test_vlan_qinq(void)
+{
+    struct frame f;
+
+    const unsigned short protocols[] = {
+        ETH_P_8021AD,
+        ETH_P_8021Q
+    };
+
+    const unsigned short tcis[] = {
+        100,
+        200
+    };
+
+    init_tagged_frame(
+        &f, protocols, tcis, 2, ETH_P_IP
+    );
+
+    struct parsed_packet p = {0};
+
+    CHECK(parse(&f, &p), "QinQ packet should parse");
+
+    CHECK(
+        p.vlan_id == 200 && p.vlan_tag_count == 2,
+        "QinQ must report innermost VLAN ID and two tags"
+    );
+}
+
+/* Test 15: Truncated VLAN header */
+
+static void test_truncated_vlan_header(void)
+{
+    struct frame f = {0};
+
+    struct ethhdr *eth = (struct ethhdr *)f.data;
+    eth->h_proto = htons(ETH_P_8021Q);
+
+    /* Only two bytes of the required four-byte VLAN header. */
+    f.len = sizeof(struct ethhdr) + 2;
+
+    struct parsed_packet p = {0};
+
+    CHECK(
+        !parse(&f, &p),
+        "truncated VLAN header must be ignored"
+    );
+}
+
+/* Test 16: Unsupported inner EtherType */
+
+static void test_vlan_unsupported_inner_protocol(void)
+{
+    struct frame f;
+
+    const unsigned short protocols[] = { ETH_P_8021Q };
+    const unsigned short tcis[] = { 100 };
+
+    init_tagged_frame(
+        &f, protocols, tcis, 1, ETH_P_ARP
+    );
+
+    struct parsed_packet p = {0};
+
+    CHECK(
+        !parse(&f, &p),
+        "VLAN packet with ARP inner protocol must be ignored"
+    );
+}
+
 int main(void)
 {
     test_tcp();
@@ -425,6 +627,12 @@ int main(void)
     test_truncated_ip_ignored();
     test_fragments_have_zero_ports();
     test_bad_tcp_data_offset_zero_ports();
+    test_untagged_vlan_metadata();
+    test_vlan_8021q();
+    test_vlan_8021ad();
+    test_vlan_qinq();
+    test_truncated_vlan_header();
+    test_vlan_unsupported_inner_protocol();
 
     if (failures) {
         fprintf(
@@ -437,7 +645,7 @@ int main(void)
     }
 
     puts(
-        "PASS: 10 C packet-parser cases; "
+        "PASS: 16 C packet-parser cases; "
         "packet_event layout is 32 bytes."
     );
 

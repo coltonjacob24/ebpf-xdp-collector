@@ -32,6 +32,8 @@ func makeRawEvent() []byte {
 	raw[21] = 0
 	binary.LittleEndian.PutUint16(raw[22:24], 60) // packet length
 	binary.LittleEndian.PutUint32(raw[24:28], 4242)
+	binary.LittleEndian.PutUint16(raw[28:30], 100)
+	raw[30] = 1
 
 	return raw
 }
@@ -74,6 +76,14 @@ func TestParseRawEvent(t *testing.T) {
 
 	if event.IfIndex != 4242 {
 		t.Errorf("unexpected interface index: got %d, want 4242", event.IfIndex)
+	}
+
+	if event.VLANID != 100 {
+		t.Errorf("VLAN ID = %d, want 100", event.VLANID)
+	}
+
+	if event.VLANTagCount != 1 {
+		t.Errorf("VLAN tag count = %d, want 1", event.VLANTagCount)
 	}
 }
 
@@ -149,6 +159,14 @@ func TestHandleEventProducesCorrectInfluxMetadata(t *testing.T) {
 
 	if got.Interface != "ifindex-4242" {
 		t.Errorf("interface = %q, want %q", got.Interface, "ifindex-4242")
+	}
+
+	if got.VLANID != 100 {
+		t.Errorf("VLAN ID = %d, want 100", got.VLANID)
+	}
+
+	if got.VLANTagCount != 1 {
+		t.Errorf("VLAN tag count = %d, want 1", got.VLANTagCount)
 	}
 }
 
@@ -351,5 +369,33 @@ func TestParseCGeneratedEvent(t *testing.T) {
 
 	if got.IfIndex != 4242 {
 		t.Errorf("interface index = %d, want 4242", got.IfIndex)
+	}
+
+	if got.VLANID != 100 {
+		t.Fatalf("VLANID = %d, want 100", got.VLANID)
+	}
+
+	if got.VLANTagCount != 1 {
+		t.Fatalf("VLANTagCount = %d, want 1", got.VLANTagCount)
+	}
+}
+
+func TestParseRawEventQinQ(t *testing.T) {
+	raw := makeRawEvent()
+
+	binary.LittleEndian.PutUint16(raw[28:30], 200)
+	raw[30] = 2
+
+	event, err := parseRawEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if event.VLANID != 200 {
+		t.Errorf("VLAN ID = %d, want 200", event.VLANID)
+	}
+
+	if event.VLANTagCount != 2 {
+		t.Errorf("VLAN tag count = %d, want 2", event.VLANTagCount)
 	}
 }
