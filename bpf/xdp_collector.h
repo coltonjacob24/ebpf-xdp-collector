@@ -14,6 +14,9 @@ struct packet_event {
   __u8 pad0;
   __u16 pkt_len;
   __u32 ifindex;
-  __u8 pad[4];
+  __u16 vlan_id;
+  __u8 vlan_tag_count;
+  __u8 pad;
 };
+
 #endif
