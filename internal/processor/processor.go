@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,7 @@ type packetWriter interface {
 type Processor struct {
 	writer            packetWriter
 	interfaceName     func(uint32) string
+	interfaceNames    sync.Map
 	events            atomic.Uint64
 	parseErrors       atomic.Uint64
 	writeErrors       atomic.Uint64
@@ -59,9 +61,15 @@ func New(writer packetWriter) *Processor {
 	return p
 }
 
-func resolveInterfaceName(index uint32) string {
+// Optimized to reduce overhead -> reducing OS lookups without
+// changing packet contents
+func (p *Processor) resolveInterfaceName(index uint32) string {
 	if index == 0 {
 		return "unknown"
+	}
+
+	if cached, ok := p.interfaceNames.Load(index); ok {
+		return cached.(string)
 	}
 
 	iface, err := net.InterfaceByIndex(int(index))
@@ -69,7 +77,8 @@ func resolveInterfaceName(index uint32) string {
 		return fmt.Sprintf("ifindex-%d", index)
 	}
 
-	return iface.Name
+	actual, _ := p.interfaceNames.LoadOrStore(index, iface.Name)
+	return actual.(string)
 }
 
 // HandleEvent intentionally avoids per-packet logging; use Stats for counters.
@@ -89,7 +98,7 @@ func (p *Processor) HandleEvent(raw []byte) {
 
 	resolver := p.interfaceName
 	if resolver == nil {
-		resolver = resolveInterfaceName
+		resolver = p.resolveInterfaceName
 	}
 
 	interfaceName := resolver(event.IfIndex)
