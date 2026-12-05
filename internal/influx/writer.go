@@ -28,6 +28,8 @@ type PacketEvent struct {
 	PktLen               uint16
 	Interface            string
 	IfIndex              uint32
+	VLANID               uint16
+	VLANTagCount         uint8
 }
 
 type WriterStats struct {
@@ -109,9 +111,11 @@ func (w *Writer) Write(event PacketEvent) error {
 		"ifindex":   strconv.FormatUint(uint64(event.IfIndex), 10),
 	},
 		map[string]interface{}{
-			"source_port": event.SourcePort,
-			"dest_port":   event.DestPort,
-			"pkt_len":     event.PktLen,
+			"source_port":    event.SourcePort,
+			"dest_port":      event.DestPort,
+			"pkt_len":        event.PktLen,
+			"vlan_id":        event.VLANID,
+			"vlan_tag_count": event.VLANTagCount,
 		},
 		event.Timestamp,
 	)
