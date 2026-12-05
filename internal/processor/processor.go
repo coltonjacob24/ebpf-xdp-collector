@@ -22,6 +22,7 @@ type rawPacket struct {
 	DestPort   uint16
 	Protocol   uint8
 	PktLen     uint16
+	IfIndex    uint32
 }
 
 type packetWriter interface {
@@ -30,6 +31,7 @@ type packetWriter interface {
 
 type Processor struct {
 	writer            packetWriter
+	interfaceName     func(uint32) string
 	events            atomic.Uint64
 	parseErrors       atomic.Uint64
 	writeErrors       atomic.Uint64
@@ -55,6 +57,19 @@ func New(writer packetWriter) *Processor {
 	return p
 }
 
+func resolveInterfaceName(index uint32) string {
+	if index == 0 {
+		return "unknown"
+	}
+
+	iface, err := net.InterfaceByIndex(int(index))
+	if err != nil {
+		return fmt.Sprintf("ifindex-%d", index)
+	}
+
+	return iface.Name
+}
+
 // HandleEvent intentionally avoids per-packet logging; use Stats for counters.
 func (p *Processor) HandleEvent(raw []byte) {
 	p.events.Add(1)
@@ -70,6 +85,13 @@ func (p *Processor) HandleEvent(raw []byte) {
 		packetTime = time.Unix(0, int64(event.Timestamp)+p.wallClockOffsetNS).UTC()
 	}
 
+	resolver := p.interfaceName
+	if resolver == nil {
+		resolver = resolveInterfaceName
+	}
+
+	interfaceName := resolver(event.IfIndex)
+
 	packet := influx.PacketEvent{
 		Timestamp:  packetTime,
 		SourceIP:   intToIP(event.SourceIP).String(),
@@ -78,6 +100,8 @@ func (p *Processor) HandleEvent(raw []byte) {
 		DestPort:   event.DestPort,
 		Protocol:   protocolToString(event.Protocol),
 		PktLen:     event.PktLen,
+		Interface:  interfaceName,
+		IfIndex:    event.IfIndex,
 	}
 	if err := p.writer.Write(packet); err != nil {
 		p.writeErrors.Add(1)
@@ -98,7 +122,8 @@ func parseRawEvent(data []byte) (*rawPacket, error) {
 		DestPort:   binary.LittleEndian.Uint16(data[18:20]),
 		Protocol:   data[20],
 		// Byte 21 is explicit alignment padding in the C event structure.
-		PktLen: binary.LittleEndian.Uint16(data[22:24]),
+		PktLen:  binary.LittleEndian.Uint16(data[22:24]),
+		IfIndex: binary.LittleEndian.Uint32(data[24:28]),
 	}, nil
 }
 func intToIP(ip uint32) net.IP {

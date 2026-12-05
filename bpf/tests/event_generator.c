@@ -20,6 +20,7 @@ int main(void) {
     event.dst_port = 443;
     event.protocol = 6;       /* TCP */
     event.pkt_len = 1500;
+    event.ifindex = 4242;
 
     if (fwrite(&event, sizeof(event), 1, stdout) != 1) {
         perror("fwrite");

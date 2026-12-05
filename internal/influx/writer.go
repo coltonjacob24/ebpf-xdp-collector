@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,8 @@ type PacketEvent struct {
 	SourcePort, DestPort uint16
 	Protocol             string
 	PktLen               uint16
+	Interface            string
+	IfIndex              uint32
 }
 
 type WriterStats struct {
@@ -102,6 +105,8 @@ func (w *Writer) Write(event PacketEvent) error {
 		"source_ip": event.SourceIP,
 		"dest_ip":   event.DestIP,
 		"protocol":  event.Protocol,
+		"interface": event.Interface,
+		"ifindex":   strconv.FormatUint(uint64(event.IfIndex), 10),
 	},
 		map[string]interface{}{
 			"source_port": event.SourcePort,
@@ -113,6 +118,7 @@ func (w *Writer) Write(event PacketEvent) error {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
 	if w.closed {
 		return ErrWriterClosed
 	}
