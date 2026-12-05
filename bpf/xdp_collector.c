@@ -72,8 +72,9 @@ int xdp_collector(struct xdp_md *ctx)
     e->pad0 = 0;
     e->pkt_len = packet.pkt_len;
     e->ifindex = ctx->ingress_ifindex;
-
-    __builtin_memset(e->pad, 0, sizeof(e->pad));
+    e->vlan_id = packet.vlan_id;
+    e->vlan_tag_count = packet.vlan_tag_count;
+    e->pad = 0;
 
     bpf_ringbuf_submit(e, 0);
 
