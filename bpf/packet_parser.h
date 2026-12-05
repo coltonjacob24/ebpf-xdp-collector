@@ -29,6 +29,8 @@ struct parsed_packet {
     __u16 dst_port;
     __u8 protocol;
     __u16 pkt_len;
+    __u16 vlan_id;
+    __u8 vlan_tag_count;
 };
 
 static __inline__ __attribute__((always_inline))
@@ -42,6 +44,8 @@ int parse_ipv4_packet(void *data, void *data_end,
 
     __u16 proto = packet_be16_to_cpu(eth->h_proto);
     void *network_header = (void *)(eth + 1);
+    __u16 vlan_id = 0;
+    __u8 vlan_tag_count = 0;
 
     /*
      * Support ordinary 802.1Q and 802.1ad VLAN tags.
@@ -56,6 +60,11 @@ int parse_ipv4_packet(void *data, void *data_end,
 
         if ((void *)(vlan + 1) > data_end)
             return 0;
+
+        __u16 tci = packet_be16_to_cpu(vlan->tci);
+
+        vlan_id = tci & 0x0fff;
+        vlan_tag_count++;
 
         proto = packet_be16_to_cpu(vlan->encapsulated_proto);
         network_header = (void *)(vlan + 1);
@@ -151,6 +160,8 @@ transport_done:
     out->dst_port = dst_port;
     out->protocol = ip->protocol;
     out->pkt_len = (__u16)ip_len;
+    out->vlan_id = vlan_id;
+    out->vlan_tag_count = vlan_tag_count;
 
     return 1;
 }
