@@ -32,7 +32,7 @@ struct {
     __uint(max_entries, 1 << 24);
 } events SEC(".maps");
 
-/*SEC("xdp")
+SEC("xdp")
 int xdp_collector(struct xdp_md *ctx)
 {
     __u32 key = 0;
@@ -54,10 +54,11 @@ int xdp_collector(struct xdp_md *ctx)
         return XDP_PASS;
     }
 
-    if (counter) {
+    if (counter) 
         counter->packets_parsed++;
-        return XDP_PASS;
-    }
+        
+    return XDP_PASS;
+    
 
     if (counter) {
         counter->sample_counter++;
@@ -96,13 +97,6 @@ int xdp_collector(struct xdp_md *ctx)
     if (counter)
         counter->events_submitted++;
 
-    return XDP_PASS;
-}*/
-
-// Isolation
-SEC("xdp")
-int xdp_collector(struct xdp_md *ctx)
-{
     return XDP_PASS;
 }
 
