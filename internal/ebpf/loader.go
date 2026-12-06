@@ -90,7 +90,7 @@ func NewLoader(interfaces []string) (*Loader, error) {
 		attached, err := link.AttachXDP(link.XDPOptions{
 			Program:   objs.XdpCollector,
 			Interface: networkInterface.Index,
-			Flags:     link.XDPGenericMode,
+			Flags:     link.XDPDriverMode,
 		})
 		if err != nil {
 			cleanup()
