@@ -120,12 +120,15 @@ func (l *Loader) Start(ctx context.Context, handler func([]byte)) error {
 
 	defer close(watchDone)
 
+	var record ringbuf.Record
+
 	for {
-		record, err := l.reader.Read()
+		err := l.reader.ReadInto(&record)
 		if err != nil {
 			if errors.Is(err, ringbuf.ErrClosed) {
 				return nil
 			}
+
 			return fmt.Errorf("read from ring buffer: %w", err)
 		}
 
