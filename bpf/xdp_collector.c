@@ -4,12 +4,16 @@
 #include "xdp_collector.h"
 #include "packet_parser.h"
 
+#define SAMPLE_RATE 16
+
 struct xdp_stats {
     __u64 packets_seen;
     __u64 packets_parsed;
     __u64 ringbuf_reserve_failed;
     __u64 events_submitted;
     __u64 parse_failed;
+    __u64 sampling_skipped;
+    __u64 sample_counter;
 };
 
 /*
@@ -52,6 +56,15 @@ int xdp_collector(struct xdp_md *ctx)
 
     if (counter)
         counter->packets_parsed++;
+    
+    if (counter) {
+        counter->sample_counter++;
+
+        if (counter->sample_counter % SAMPLE_RATE != 0) {
+            counter->sampling_skipped++;
+            return XDP_PASS;
+        }
+    }
 
     struct packet_event *e;
 
