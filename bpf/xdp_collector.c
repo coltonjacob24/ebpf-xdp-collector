@@ -56,6 +56,7 @@ int xdp_collector(struct xdp_md *ctx)
 
     if (counter)
         counter->packets_parsed++;
+        return XDP_PASS;
     
     if (counter) {
         counter->sample_counter++;
