@@ -27,13 +27,11 @@ var (
 type PacketEvent struct {
 	Timestamp            time.Time
 	SourceIP, DestIP     string
-	SourcePort, DestPort uint16
+	TCPSourcePort, TCPDestPort string
+	UDPSourcePort, UDPDestPort string
 	Protocol             string
-	PktLen               uint16
-	Interface            string
-	IfIndex              uint32
-	VLANID               uint16
-	VLANTagCount         uint8
+	//Interface            string
+	VLANID               string
 }
 
 type WriterStats struct {
@@ -138,20 +136,19 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 
 func (w *Writer) Write(event PacketEvent) error {
 	point := influxdb3.NewPoint(
-		"packet_event",
-		map[string]string{
-			"source_ip": event.SourceIP,
-			"dest_ip":   event.DestIP,
-			"protocol":  event.Protocol,
-			"interface": event.Interface,
-			"ifindex":   strconv.FormatUint(uint64(event.IfIndex), 10),
+		"network1",
+		map[string]string{					// Tags
+			"ip_src": event.SourceIP,
+			"ip_dst":   event.DestIP,
+			"proto":  event.Protocol,
+			"FilterName": event.VlanID,
 		},
-		map[string]interface{}{
-			"source_port":    event.SourcePort,
-			"dest_port":      event.DestPort,
-			"pkt_len":        event.PktLen,
-			"vlan_id":        event.VLANID,
-			"vlan_tag_count": event.VLANTagCount,
+		map[string]interface{}{				// Fields
+			"tcp_srcport":    event.TCPSourcePort,
+			"tcp_dstport":    event.TCPDestPort,
+			"udp_srcport":    event.UDPSourcePort,
+			"udp_dstport":    event.UDPDestPort,
+			"epoch_time": event.Timestamp
 		},
 		event.Timestamp,
 	)
