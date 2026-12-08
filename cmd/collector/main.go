@@ -126,7 +126,7 @@ collection:
 		"\n\n---SHUTDOWN---\n"+
 			"xdp_seen=%d\n"+
 			"xdp_parsed=%d\n"+
-			"ringbuf_reserve_failed=%d "+
+			"ringbuf_reserve_failed=%d\n"+
 			"events_submitted=%d\n"+
 			"events_received=%d\n"+
 			"parse_errors=%d\n"+
