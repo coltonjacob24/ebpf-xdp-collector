@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	discardInfluxWrites = true // Change to false when writing to influxdb
+	discardInfluxWrites = false // Change to false when writing to influxdb
 )
 
 func main() {
