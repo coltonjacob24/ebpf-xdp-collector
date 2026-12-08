@@ -201,8 +201,10 @@ func (w *Writer) runAssembler() {
 			}
 
 		case <-ticker.C:
-			// Preserve the existing periodic partial-batch flush.
-			enqueueBatch()
+			// Only flush partial batch when event queue's been drained.
+			if len(w.queue) == 0 {
+				enqueueBatch()
+			}
 		}
 	}
 }
