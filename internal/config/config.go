@@ -16,6 +16,7 @@ type InfluxConfig struct {
 	BatchSize     int           `yaml:"batch_size"`
 	QueueSize     int           `yaml:"queue_size"`
 	FlushInterval time.Duration `yaml:"flush_interval"`
+	Workers       int           `yaml:workers`
 }
 type Config struct {
 	Interfaces []string     `yaml:"interfaces"`
@@ -79,6 +80,10 @@ func Load(filePath string) (*Config, error) {
 
 	if cfg.Influx.FlushInterval < time.Millisecond {
 		return nil, fmt.Errorf("influx.flush_interval must be at least 1ms")
+	}
+
+	if cfg.Influx.Workers < 1 {
+		return nil, fmt.Errorf("influx.workers must be at least 1")
 	}
 
 	if token := os.Getenv("INFLUX_TOKEN"); token != "" {

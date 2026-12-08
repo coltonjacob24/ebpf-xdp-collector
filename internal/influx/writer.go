@@ -16,7 +16,6 @@ import (
 
 const (
 	batchPipelineCapacity = 4
-	workerCount           = 2
 )
 
 var (
@@ -49,6 +48,7 @@ type Writer struct {
 	option    influxdb3.WriteOption
 	batchSize int
 	interval  time.Duration
+	workers   int
 
 	mu     sync.Mutex
 	closed bool
@@ -71,6 +71,10 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = time.Second
+	}
+
+	if cfg.Workers <= 0 {
+		cfg.Workers = 1
 	}
 
 	client, err := influxdb3.New(influxdb3.ClientConfig{
@@ -107,13 +111,14 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 		option:    influxdb3.WithPrecision(influxdb3.Nanosecond),
 		batchSize: cfg.BatchSize,
 		interval:  cfg.FlushInterval,
+		workers:   cfg.Workers,
 
 		assemblerDone: make(chan struct{}),
 		done:          make(chan struct{}),
 	}
 
 	// Start the database workers.
-	for i := 0; i < workerCount; i++ {
+	for i := 0; i < w.workers; i++ {
 		w.workerWG.Add(1)
 		go w.runWorker()
 	}

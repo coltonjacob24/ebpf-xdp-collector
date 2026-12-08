@@ -7,7 +7,9 @@ influx:
   token: ""
   org: ""
   bucket: packet_metadata
-  batch_size: 5000
+  batch_size: 10000
   # Bounded in-memory queue; overflow is counted as metadata loss.
   queue_size: 100000
   flush_interval: 1s
+  # Configuring multiple workers can help adapt to different environments
+  workers: 2
