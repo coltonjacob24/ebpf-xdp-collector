@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"strings"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -127,19 +129,41 @@ func (p *Processor) HandleEvent(raw []byte) {
 
 	interfaceName := resolver(event.IfIndex)
 
+	src_IP, dst_IP := "na", "na"
+	
+	protocol := strconv.ItoA(int(event.Protocol))
+	tcp_src_port, tcp_dst_port := "na", "na"
+	udp_src_port, udp_dst_port := "na", "na"
+
+	if protocol == "6" || protocol == "17" {
+		if protocol == "6" {
+			tcp_src_port = strconv.ItoA(int(event.SourcePort))
+			tcp_dst_port = strconv.ItoA(int(event.DestPort))
+		} else {
+			udp_src_port = strconv.ItoA(int(event.SourcePort))
+			udp_dst_port = strconv.ItoA(int(event.DestPort))
+		}
+
+		src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
+		
+	} else {
+		if protocol != "" {
+			src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
+		}
+	}
+		
 	packet := influx.PacketEvent{
 		Timestamp:    packetTime,
 		SourceIP:     intToIP(event.SourceIP).String(),
 		DestIP:       intToIP(event.DestIP).String(),
-		SourcePort:   event.SourcePort,
-		DestPort:     event.DestPort,
-		Protocol:     protocolToString(event.Protocol),
-		PktLen:       event.PktLen,
-		Interface:    interfaceName,
-		IfIndex:      event.IfIndex,
-		VLANID:       event.VLANID,
-		VLANTagCount: event.VLANTagCount,
+		TCPSourcePort:   tcp_src_port,
+		TCPDestPort:     tcp_dst_port,
+		UDPSourcePort:   udp_src_port,
+		UDPDestPort:     udp_dst_port,
+		Protocol:     protocol,
+		VLANID:       strconv.ItoA(int(event.VLANID)),
 	}
+	
 	if err := p.writer.Write(packet); err != nil {
 		p.writeErrors.Add(1)
 	}
@@ -166,20 +190,9 @@ func parseRawEvent(data []byte) (*rawPacket, error) {
 		VLANTagCount: data[30],
 	}, nil
 }
+
 func intToIP(ip uint32) net.IP {
 	result := make(net.IP, net.IPv4len)
 	binary.LittleEndian.PutUint32(result, ip)
 	return result
-}
-func protocolToString(protocol uint8) string {
-	switch protocol {
-	case 1:
-		return "ICMP"
-	case 6:
-		return "TCP"
-	case 17:
-		return "UDP"
-	default:
-		return fmt.Sprintf("UNKNOWN(%d)", protocol)
-	}
 }
