@@ -14,7 +14,10 @@ import (
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/config"
 )
 
-const batchPipelineCapacity = 4
+const (
+	batchPipelineCapacity = 4
+	workerCount           = 2
+)
 
 var (
 	ErrQueueFull    = errors.New("influx write queue is full")
@@ -109,9 +112,11 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 		done:          make(chan struct{}),
 	}
 
-	// Start the database worker.
-	w.workerWG.Add(1)
-	go w.runWorker()
+	// Start the database workers.
+	for i := 0; i < workerCount; i++ {
+		w.workerWG.Add(1)
+		go w.runWorker()
+	}
 
 	// Start the independent batch assembler.
 	go w.runAssembler()
