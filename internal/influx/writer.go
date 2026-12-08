@@ -30,7 +30,6 @@ type PacketEvent struct {
 	TCPSourcePort, TCPDestPort string
 	UDPSourcePort, UDPDestPort string
 	Protocol             string
-	//Interface            string
 	VLANID               string
 }
 
