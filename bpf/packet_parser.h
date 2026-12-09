@@ -10,6 +10,8 @@
 
 #define ETH_P_8021Q  0x8100
 #define ETH_P_8021AD 0x88A8
+#define IP_V6 0x86dd
+#define ARP 0x0806
 
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define packet_be16_to_cpu(v) __builtin_bswap16(v)
