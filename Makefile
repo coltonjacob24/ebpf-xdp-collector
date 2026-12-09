@@ -18,6 +18,7 @@ bpf: $(BPF_OBJ)
 $(BPF_OBJ): bpf/xdp_collector.c bpf/xdp_collector.h bpf/packet_parser.h
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+# for offline dependecies use go build -o $(GO_BIN) -mod=vendor ./cmd/collector
 build:
 	go generate ./...
 	mkdir -p bin
