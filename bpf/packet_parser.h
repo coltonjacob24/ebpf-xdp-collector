@@ -10,7 +10,7 @@
 
 #define ETH_P_8021Q  0x8100
 #define ETH_P_8021AD 0x88A8
-#define IP_V6 0x86dd
+#define IP_V6 0x86DD
 #define ARP 0x0806
 
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -22,6 +22,11 @@
 struct vlan_hdr {
     __be16 tci;
     __be16 encapsulated_proto;
+};
+
+struct gre_base_hdr {
+    __be16 flags;
+    __be16 protocol;  // EtherType of encapsulated packet
 };
 
 struct parsed_packet {
