@@ -21,12 +21,32 @@
 #define MAX_IPV6_EXT_HEADERS 6
 
 /*
- * Validate against both the actual XDP packet boundary
- * and the logical protocol boundary.
+ * Prevent Clang from eliminating packet boundary checks
+ * that are required by the BPF verifier.
+ */
+#define PACKET_BARRIER_VAR(var) \
+    __asm__ __volatile__("" : "+r"(var))
+
+/*
+ * Validate both logical protocol boundaries and the
+ * physical XDP packet boundary.
+ *
+ * The optimization barrier prevents Clang from treating
+ * the physical boundary check as redundant.
  */
 #define PACKET_BOUNDS_OK(ptr, len, data_end, packet_end) \
-    (((void *)(ptr) + (len) <= (data_end)) &&            \
-     ((void *)(ptr) + (len) <= (packet_end)))
+    ({                                                 \
+        void *__check_end = (void *)(ptr) + (len);      \
+        int __bounds_ok = 0;                            \
+                                                       \
+        if (__check_end <= (packet_end)) {              \
+            PACKET_BARRIER_VAR(__check_end);            \
+            if (__check_end <= (data_end))              \
+                __bounds_ok = 1;                       \
+        }                                              \
+                                                       \
+        __bounds_ok;                                   \
+    })
 
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define packet_be16_to_cpu(v) __builtin_bswap16(v)
