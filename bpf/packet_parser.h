@@ -14,6 +14,7 @@
 
 #define MAX_VLAN_TAGS 2
 #define MAX_IPV6_EXT_HEADERS 6
+#define MAX_PACKET_PARSE_OFFSET 32767U
 
 #define INLINE static __inline__ __attribute__((always_inline))
 
@@ -552,11 +553,25 @@ INLINE int parse_packet_ctx(
                  * offset before reconstructing
                  * the packet pointer.
                  */
-                __u32 offset = walk.offset;
+                __u64 offset = walk.offset;
 
-                if (offset > 65535)
+                /*
+                * Constrain the callback's returned offset
+                * to a verifier-friendly scalar range.
+                */
+                if (offset > MAX_PACKET_PARSE_OFFSET)
                     return 0;
 
+                #ifdef __BPF__
+                __asm__ __volatile__("" : "+r"(offset));
+                #endif
+
+                offset &= MAX_PACKET_PARSE_OFFSET;
+
+                /*
+                * Reconstruct the packet pointer from
+                * the original packet base.
+                */
                 p = (__u8 *)data + offset;
 
                 if (p > end)
