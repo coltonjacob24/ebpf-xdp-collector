@@ -54,6 +54,29 @@
 #define packet_be16_to_cpu(v) (v)
 #endif
 
+/*
+ * Convert a network-order 16-bit length into a
+ * verifier-visible, bounded unsigned scalar.
+ */
+static __inline__ __attribute__((always_inline))
+__u64 packet_bounded_length(__u16 network_length)
+{
+    __u64 length = packet_be16_to_cpu(network_length);
+
+    /*
+     * Prevent Clang from eliminating the explicit mask
+     * based on the original 16-bit C type.
+     */
+    PACKET_BARRIER_VAR(length);
+
+    /*
+     * Explicitly constrain the scalar to 0–65535.
+     */
+    length &= 0xffffULL;
+
+    return length;
+}
+
 struct vlan_hdr {
     __be16 tci;
     __be16 encapsulated_proto;
@@ -210,7 +233,7 @@ int parse_ipv4(void *data, void *data_end, void *packet_end,
                           data_end, packet_end))
         return 0;
 
-    __u16 total_len = packet_be16_to_cpu(ip->tot_len);
+    __u64 total_len = packet_bounded_length(ip->tot_len);;
 
     if (total_len < ihl_len)
         return 0;
@@ -264,8 +287,8 @@ int parse_ipv6(void *data, void *data_end, void *packet_end,
     if (ip6->version != 6)
         return 0;
 
-    __u16 payload_len =
-        packet_be16_to_cpu(ip6->payload_len);
+    __u64 payload_len =
+        packet_bounded_length(ip6->payload_len);
 
     void *cursor = (void *)(ip6 + 1);
     void *ip6_end = cursor + payload_len;
@@ -601,8 +624,8 @@ int parse_packet(void *data, void *data_end,
             if (frag & 0x3fff)
                 return 0;
 
-            __u16 outer_len =
-                packet_be16_to_cpu(outer->tot_len);
+            __u64 outer_len = 
+                packet_bounded_length(outer->tot_len);
 
             if (outer_len < ihl_len)
                 return 0;
@@ -664,8 +687,8 @@ int parse_packet(void *data, void *data_end,
             if (!transport)
                 return 0;
 
-            __u16 plen =
-                packet_be16_to_cpu(outer6->payload_len);
+            __u64 plen =
+                packet_bounded_length(outer6->payload_len);
 
             void *outer_end =
                 (void *)(outer6 + 1) + plen;
