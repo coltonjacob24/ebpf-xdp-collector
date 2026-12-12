@@ -18,7 +18,7 @@
 static int failures;
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); failures++; } } while (0)
 
-_Static_assert(sizeof(struct packet_event) == 64, "packet_event ABI v2 must be 64 bytes");
+_Static_assert(sizeof(struct packet_event) == 64, "packet_event ABI v3 must be 64 bytes");
 _Static_assert(offsetof(struct packet_event, src_addr) == 8, "src address offset");
 _Static_assert(offsetof(struct packet_event, dst_addr) == 24, "dst address offset");
 _Static_assert(offsetof(struct packet_event, tcp_src_port) == 40, "TCP port offset");
@@ -26,6 +26,7 @@ _Static_assert(offsetof(struct packet_event, udp_src_port) == 44, "UDP port offs
 _Static_assert(offsetof(struct packet_event, protocol) == 48, "protocol offset");
 _Static_assert(offsetof(struct packet_event, ifindex) == 52, "ifindex offset");
 _Static_assert(offsetof(struct packet_event, vlan_id) == 56, "VLAN offset");
+_Static_assert(offsetof(struct packet_event, valid) == 62, "validity offset");
 
 struct frame { unsigned char data[CAP]; size_t len; };
 
@@ -87,6 +88,7 @@ static void test_ipv4_tcp(void)
     CHECK(p.protocol == IPPROTO_TCP && p.address_family == 4, "IPv4 protocol/family");
     CHECK(!memcmp(p.src_addr, &(struct in_addr){.s_addr=inet_addr("192.0.2.10")}, 4), "IPv4 source");
     CHECK(p.tcp_src_port == 54321 && p.tcp_dst_port == 443, "TCP ports separate");
+    CHECK(p.valid == (PACKET_VALID_ADDR | PACKET_VALID_PROTO | PACKET_VALID_TCP), "TCP validity");
 }
 
 static void test_ipv4_udp_vlan(void)
@@ -109,6 +111,7 @@ static void test_arp_vlan_only(void)
     struct parsed_packet p = {0};
     CHECK(parse(&f, &p), "ARP parses");
     CHECK(p.event_type == PACKET_EVENT_TYPE_ARP && p.vlan_id == 77, "ARP event and VLAN");
+    CHECK(p.valid == 0, "ARP validity");
     CHECK(p.protocol == 0 && p.address_family == 0 && p.tcp_src_port == 0 && p.udp_dst_port == 0, "ARP has no IP/port metadata");
 }
 
@@ -121,6 +124,7 @@ static void test_ipv6_vlan_protocol_only(void)
     CHECK(parse(&f, &p), "IPv6 parses");
     CHECK(p.vlan_id == 409 && p.protocol == IPPROTO_UDP, "IPv6 VLAN and next-header protocol");
     CHECK(p.address_family == 6 && p.src_addr[0] == 0 && p.udp_src_port == 0, "standalone IPv6 exports protocol only");
+    CHECK(p.valid == PACKET_VALID_PROTO, "direct IPv6 validity");
 }
 
 static void test_ipv6_extension_header(void)

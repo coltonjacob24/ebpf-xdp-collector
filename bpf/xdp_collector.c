@@ -91,8 +91,8 @@ int xdp_collector(struct xdp_md *ctx)
     e->address_family = packet.address_family;
     e->event_type = packet.event_type;
     e->protocol_kind = packet.protocol_kind;
-    e->reserved[0] = 0;
-    e->reserved[1] = 0;
+    e->valid = packet.valid;
+    e->reserved = 0;
 
     bpf_ringbuf_submit(e, 0);
 

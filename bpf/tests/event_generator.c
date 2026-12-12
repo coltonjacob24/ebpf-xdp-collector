@@ -23,6 +23,7 @@ int main(void)
     event.ifindex = 4242;
     event.vlan_id = 100;
     event.vlan_tag_count = 1;
+    event.valid = PACKET_VALID_ADDR | PACKET_VALID_PROTO | PACKET_VALID_TCP;
 
     if (fwrite(&event, sizeof(event), 1, stdout) != 1) {
         perror("fwrite");

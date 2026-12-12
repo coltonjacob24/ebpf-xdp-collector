@@ -4,12 +4,12 @@
 #include <linux/types.h>
 
 /*
- * Version 2 event ABI shared by the BPF program and Go userspace.
+ * Version 3 event ABI shared by the BPF program and Go userspace.
  * Addresses are stored in network byte order in 16-byte slots. IPv4 uses
  * the first four bytes; the remaining bytes are zero. The Go side must be
  * updated before this event can be consumed by the current application.
  */
-#define PACKET_EVENT_ABI_VERSION 2
+#define PACKET_EVENT_ABI_VERSION 3
 
 #define PACKET_EVENT_TYPE_IP    1
 #define PACKET_EVENT_TYPE_ARP   2
@@ -17,6 +17,10 @@
 
 #define PACKET_PROTOCOL_KIND_IPPROTO 1
 #define PACKET_PROTOCOL_KIND_ETHERTYPE 2
+#define PACKET_VALID_ADDR  1
+#define PACKET_VALID_PROTO 2
+#define PACKET_VALID_TCP   4
+#define PACKET_VALID_UDP   8
 
 struct packet_event {
     __u64 timestamp_ns;       /* monotonic kernel timestamp */
@@ -34,7 +38,8 @@ struct packet_event {
     __u8  address_family;     /* 0=none, 4=IPv4, 6=IPv6 */
     __u8  event_type;
     __u8  protocol_kind;
-    __u8  reserved[2];
+    __u8  valid;
+    __u8  reserved;
 };
 
 #endif
