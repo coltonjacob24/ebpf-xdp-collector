@@ -42,39 +42,67 @@ static size_t add_vlan_eth(struct frame *f, unsigned short vlan, unsigned short 
     return sizeof(*eth) + sizeof(struct vlan_hdr);
 }
 
-static size_t add_ipv4(unsigned char *p, unsigned char proto, unsigned short l4_len)
+static size_t add_ipv4(
+    unsigned char *p,
+    unsigned char proto,
+    unsigned short l4_len)
 {
-    struct iphdr *ip = (struct iphdr *)p;
-    memset(ip, 0, sizeof(*ip) + l4_len);
-    ip->version = 4; ip->ihl = 5; ip->ttl = 64; ip->protocol = proto;
-    ip->tot_len = htons(20 + l4_len);
-    ip->saddr = inet_addr("192.0.2.10");
-    ip->daddr = inet_addr("198.51.100.20");
+    memset(p, 0, 20 + l4_len);
+
+    p[0] = 0x45;
+    p[8] = 64;
+    p[9] = proto;
+
+    be16(p + 2, 20 + l4_len);
+
+    inet_pton(AF_INET, "192.0.2.10", p + 12);
+    inet_pton(AF_INET, "198.51.100.20", p + 16);
+
     return 20 + l4_len;
 }
 
-static size_t add_ipv6(unsigned char *p, unsigned char next, unsigned short l4_len)
+static size_t add_ipv6(
+    unsigned char *p,
+    unsigned char next,
+    unsigned short l4_len)
 {
-    struct ipv6hdr *ip6 = (struct ipv6hdr *)p;
-    memset(ip6, 0, sizeof(*ip6) + l4_len);
-    ip6->version = 6; ip6->nexthdr = next; ip6->hop_limit = 64;
-    ip6->payload_len = htons(l4_len);
-    inet_pton(AF_INET6, "2001:db8::10", &ip6->saddr);
-    inet_pton(AF_INET6, "2001:db8::20", &ip6->daddr);
-    return sizeof(*ip6) + l4_len;
+    memset(p, 0, 40 + l4_len);
+
+    p[0] = 0x60;
+    p[6] = next;
+    p[7] = 64;
+
+    be16(p + 4, l4_len);
+
+    inet_pton(AF_INET6, "2001:db8::10", p + 8);
+    inet_pton(AF_INET6, "2001:db8::20", p + 24);
+
+    return 40 + l4_len;
 }
 
-static void add_tcp(unsigned char *p, unsigned short src, unsigned short dst)
+static void add_tcp(
+    unsigned char *p,
+    unsigned short src,
+    unsigned short dst)
 {
-    struct tcphdr *tcp = (struct tcphdr *)p;
-    memset(tcp, 0, sizeof(*tcp)); tcp->doff = 5;
-    tcp->source = htons(src); tcp->dest = htons(dst);
+    memset(p, 0, 20);
+
+    be16(p, src);
+    be16(p + 2, dst);
+
+    p[12] = 0x50;
 }
-static void add_udp(unsigned char *p, unsigned short src, unsigned short dst)
+
+static void add_udp(
+    unsigned char *p,
+    unsigned short src,
+    unsigned short dst)
 {
-    struct udphdr *udp = (struct udphdr *)p;
-    memset(udp, 0, sizeof(*udp)); udp->len = htons(sizeof(*udp));
-    udp->source = htons(src); udp->dest = htons(dst);
+    memset(p, 0, 8);
+
+    be16(p, src);
+    be16(p + 2, dst);
+    be16(p + 4, 8);
 }
 
 static void test_ipv4_tcp(void)
