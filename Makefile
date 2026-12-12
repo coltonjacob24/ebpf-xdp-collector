@@ -51,6 +51,7 @@ clean:
 	rm -f $(EVENT_FIXTURE)
 	rm -f internal/ebpf/bpf_*.go internal/ebpf/*.o
 	rm -f bin/packet_parser_test_sanitized
+	rm -f bin/kernel_parser_test
 
 .PHONY: test-c-sanitize
 
@@ -65,3 +66,18 @@ test-c-sanitize:
 		bpf/tests/packet_parser_test.c \
 		-o bin/packet_parser_test_sanitized
 	./bin/packet_parser_test_sanitized
+
+.PHONY: build-test-kernel test-kernel
+
+build-test-kernel: bpf
+	mkdir -p bin
+	clang -std=gnu11 -O2 -g \
+		-Wall -Wextra -Werror \
+		-Ibpf \
+		$$(pkg-config --cflags libbpf) \
+		bpf/tests/kernel_parser_test.c \
+		-o bin/kernel_parser_test \
+		$$(pkg-config --libs libbpf)
+
+test-kernel: build-test-kernel
+	sudo ./bin/kernel_parser_test
