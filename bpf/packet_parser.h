@@ -8,7 +8,7 @@
 #define ETH_P_TEB 0x6558
 #endif
 #define MAX_VLAN_TAGS 2
-#define MAX_IPV6_EXT_HEADERS 1 // was set to 6
+#define MAX_IPV6_EXT_HEADERS 2 // was set to 6
 #define INLINE static __inline__ __attribute__((always_inline))
 struct vlan_hdr {
     __be16 tci;
