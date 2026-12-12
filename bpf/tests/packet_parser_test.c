@@ -455,9 +455,674 @@ static void test_ipv6_seven_extensions(void)
           "Seven IPv6 extensions rejected");
 }
 
+
+static void test_truncated_ethernet(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    add_eth(f.data, ETH_P_IP);
+
+    f.len = FIX_ETH_LEN - 1;
+
+    CHECK(!parse(&f, &p),
+          "Truncated Ethernet header rejected");
+}
+
+static void test_excessive_vlan_depth(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_8021AD);
+
+    off += add_vlan(
+        f.data + off,
+        100,
+        ETH_P_8021Q);
+
+    off += add_vlan(
+        f.data + off,
+        200,
+        ETH_P_8021Q);
+
+    off += add_vlan(
+        f.data + off,
+        300,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN);
+
+    add_udp(
+        f.data + off + FIX_IPV4_LEN,
+        1234,
+        53);
+
+    CHECK(!parse(&f, &p),
+          "Three VLAN tags rejected");
+}
+
+
+static void test_truncated_ipv4(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    add_ipv4(
+        f.data + off,
+        IPPROTO_TCP,
+        0);
+
+    f.len = off + FIX_IPV4_LEN - 1;
+
+    CHECK(!parse(&f, &p),
+          "Truncated IPv4 header rejected");
+}
+
+static void test_ipv4_icmp(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f,
+        101,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_ICMP,
+        8);
+
+    /* ICMP Echo Request. */
+    f.data[off + FIX_IPV4_LEN] = 8;
+
+    CHECK(parse(&f, &p),
+          "IPv4 ICMP parses");
+
+    CHECK(p.event_type == PACKET_EVENT_TYPE_IP,
+          "ICMP IP event type");
+
+    CHECK(p.protocol == IPPROTO_ICMP,
+          "ICMP protocol extracted");
+
+    CHECK(p.protocol_kind ==
+          PACKET_PROTOCOL_KIND_IPPROTO,
+          "ICMP protocol kind");
+
+    CHECK(p.address_family == 4,
+          "ICMP IPv4 address family");
+
+    CHECK(address_equals(
+              p.src_addr,
+              AF_INET,
+              "192.0.2.10"),
+          "ICMP source address");
+
+    CHECK(address_equals(
+              p.dst_addr,
+              AF_INET,
+              "198.51.100.20"),
+          "ICMP destination address");
+
+    CHECK(p.vlan_id == 101 &&
+          p.vlan_tag_count == 1,
+          "ICMP VLAN metadata");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "ICMP address and protocol validity");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0 &&
+          p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "ICMP has no transport ports");
+}
+
+static void test_ipv4_options(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    const size_t options_len = 4;
+    const size_t header_len =
+        FIX_IPV4_LEN + options_len;
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    unsigned char *ip = f.data + off;
+
+    f.len = off + add_ipv4(
+        ip,
+        IPPROTO_TCP,
+        options_len + FIX_TCP_LEN);
+
+    /* IPv4 version 4, IHL 6 (24 bytes). */
+    ip[0] = 0x46;
+
+    /* Four NOP option bytes. */
+    memset(ip + FIX_IPV4_LEN, 1, options_len);
+
+    add_tcp(
+        ip + header_len,
+        45678,
+        443);
+
+    CHECK(parse(&f, &p),
+          "IPv4 options parse");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "IPv4 options preserve protocol");
+
+    CHECK(p.tcp_src_port == 45678 &&
+          p.tcp_dst_port == 443,
+          "TCP offset accounts for IPv4 options");
+
+    CHECK(p.pkt_len ==
+          header_len + FIX_TCP_LEN,
+          "IPv4 options packet length");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO |
+           PACKET_VALID_TCP),
+          "IPv4 options metadata validity");
+}
+
+static void test_ipv4_invalid_ihl(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_TCP,
+        FIX_TCP_LEN);
+
+    /* Invalid IHL: 16-byte IPv4 header. */
+    f.data[off] = 0x44;
+
+    CHECK(!parse(&f, &p),
+          "IPv4 IHL below minimum rejected");
+}
+
+static void test_ipv4_invalid_total_length(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN);
+
+    /*
+     * Case A: declared total length is
+     * smaller than the IPv4 header.
+     */
+    be16(f.data + off + 2, 19);
+
+    CHECK(!parse(&f, &p),
+          "IPv4 total length below IHL rejected");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case B: declared total length exceeds
+     * the available packet bytes.
+     */
+    be16(f.data + off + 2, 1500);
+
+    CHECK(!parse(&f, &p),
+          "IPv4 total length beyond frame rejected");
+}
+
+
+static void test_ipv4_first_fragment(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f,
+        123,
+        ETH_P_IP);
+
+    unsigned char *ip = f.data + off;
+
+    f.len = off + add_ipv4(
+        ip,
+        IPPROTO_TCP,
+        FIX_TCP_LEN + 4);
+
+    /* More Fragments flag; offset zero. */
+    be16(ip + 6, 0x2000);
+
+    add_tcp(
+        ip + FIX_IPV4_LEN,
+        12345,
+        443);
+
+    CHECK(parse(&f, &p),
+          "IPv4 first fragment parses");
+
+    CHECK(p.fragmented == 1,
+          "IPv4 first fragment detected");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "First fragment protocol retained");
+
+    CHECK(p.vlan_id == 123,
+          "First fragment VLAN retained");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "First fragment suppresses TCP validity");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0,
+          "First fragment suppresses TCP ports");
+}
+
+static void test_ipv4_noninitial_fragment(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    unsigned char *ip = f.data + off;
+
+    f.len = off + add_ipv4(
+        ip,
+        IPPROTO_UDP,
+        16);
+
+    /* Nonzero fragment offset. */
+    be16(ip + 6, 0x0001);
+
+    /*
+     * Payload resembles UDP but must not
+     * be interpreted as a UDP header.
+     */
+    add_udp(
+        ip + FIX_IPV4_LEN,
+        5555,
+        53);
+
+    CHECK(parse(&f, &p),
+          "IPv4 noninitial fragment parses");
+
+    CHECK(p.fragmented == 1,
+          "IPv4 noninitial fragment detected");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "Fragment UDP protocol retained");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "Noninitial fragment suppresses UDP validity");
+
+    CHECK(p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "Fragment payload not interpreted as UDP");
+}
+
+
+static void test_ipv6_authentication_header(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f,
+        321,
+        ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_AH,
+        12 + FIX_TCP_LEN);
+
+    off += FIX_IPV6_LEN;
+
+    off += add_ipv6_ah(
+        f.data + off,
+        IPPROTO_TCP);
+
+    add_tcp(
+        f.data + off,
+        12345,
+        443);
+
+    CHECK(parse(&f, &p),
+          "IPv6 Authentication Header parses");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "IPv6 AH resolves terminal TCP");
+
+    CHECK(p.vlan_id == 321,
+          "IPv6 AH preserves VLAN");
+
+    CHECK(p.address_family == 6,
+          "IPv6 AH address family");
+
+    CHECK(p.valid == PACKET_VALID_PROTO,
+          "Standalone IPv6 AH protocol-only validity");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0,
+          "Standalone IPv6 AH suppresses TCP ports");
+}
+
+static void test_ipv6_atomic_fragment(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f,
+        400,
+        ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_FRAGMENT,
+        8 + FIX_UDP_LEN);
+
+    off += FIX_IPV6_LEN;
+
+    /*
+     * Atomic fragment:
+     * offset zero and M flag zero.
+     */
+    off += add_ipv6_fragment(
+        f.data + off,
+        IPPROTO_UDP,
+        0);
+
+    add_udp(
+        f.data + off,
+        1234,
+        53);
+
+    CHECK(parse(&f, &p),
+          "IPv6 atomic fragment parses");
+
+    CHECK(p.fragmented == 0,
+          "Atomic fragment not marked fragmented");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "Atomic fragment terminal protocol");
+
+    CHECK(p.vlan_id == 400,
+          "Atomic fragment VLAN retained");
+
+    CHECK(p.valid == PACKET_VALID_PROTO,
+          "Atomic fragment protocol-only validity");
+}
+
+static void test_ipv6_noninitial_fragment(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f,
+        401,
+        ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_FRAGMENT,
+        8 + 16);
+
+    off += FIX_IPV6_LEN;
+
+    /*
+     * Noninitial fragment:
+     * fragment offset is one.
+     */
+    off += add_ipv6_fragment(
+        f.data + off,
+        IPPROTO_UDP,
+        0x0008);
+
+    add_udp(
+        f.data + off,
+        5555,
+        53);
+
+    CHECK(parse(&f, &p),
+          "IPv6 noninitial fragment parses");
+
+    CHECK(p.fragmented == 1,
+          "IPv6 noninitial fragment detected");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "IPv6 fragment protocol retained");
+
+    CHECK(p.vlan_id == 401,
+          "IPv6 fragment VLAN retained");
+
+    CHECK(p.valid == PACKET_VALID_PROTO,
+          "IPv6 fragment protocol-only validity");
+
+    CHECK(p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "IPv6 fragment suppresses UDP ports");
+}
+
+static void test_ipv6_malformed_extension(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_HOPOPTS,
+        8 + FIX_UDP_LEN);
+
+    off += FIX_IPV6_LEN;
+
+    unsigned char *ext = f.data + off;
+
+    add_ipv6_ext(
+        ext,
+        IPPROTO_UDP);
+
+    /*
+     * Declares a 64-byte extension header,
+     * but only 16 payload bytes exist.
+     */
+    ext[1] = 7;
+
+    add_udp(
+        ext + 8,
+        1234,
+        53);
+
+    CHECK(!parse(&f, &p),
+          "Malformed IPv6 extension length rejected");
+}
+
+
+static void test_truncated_tcp(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_TCP,
+        10);
+
+    CHECK(parse(&f, &p),
+          "Truncated TCP retains IPv4 metadata");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "Truncated TCP protocol retained");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "Truncated TCP ports unavailable");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0,
+          "Truncated TCP ports not extracted");
+}
+
+static void test_invalid_tcp_data_offset(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_TCP,
+        FIX_TCP_LEN);
+
+    unsigned char *tcp =
+        f.data + off + FIX_IPV4_LEN;
+
+    add_tcp(tcp, 12345, 443);
+
+    /*
+     * Case A: TCP data offset declares
+     * a 16-byte header.
+     */
+    tcp[12] = 0x40;
+
+    CHECK(parse(&f, &p),
+          "Invalid TCP offset retains IPv4 metadata");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "TCP offset below minimum suppresses ports");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0,
+          "Invalid TCP ports not extracted");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case B: TCP data offset declares
+     * a 60-byte header, exceeding payload.
+     */
+    tcp[12] = 0xf0;
+
+    CHECK(parse(&f, &p),
+          "Oversized TCP offset retains IPv4 metadata");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "Oversized TCP offset suppresses ports");
+}
+
+static void test_invalid_udp_length(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data,
+        ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN);
+
+    unsigned char *udp =
+        f.data + off + FIX_IPV4_LEN;
+
+    add_udp(udp, 1234, 53);
+
+    /*
+     * Case A: UDP length is smaller
+     * than the eight-byte UDP header.
+     */
+    be16(udp + 4, 7);
+
+    CHECK(parse(&f, &p),
+          "Invalid UDP length retains IPv4 metadata");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "Invalid UDP length retains protocol");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "UDP length below minimum suppresses ports");
+
+    CHECK(p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "Invalid UDP ports not extracted");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case B: UDP length exceeds the
+     * available IPv4 payload.
+     */
+    be16(udp + 4, 512);
+
+    CHECK(parse(&f, &p),
+          "Oversized UDP length retains IPv4 metadata");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO),
+          "Oversized UDP length suppresses ports");
+}
+
 int main(void)
 {
-    /* Original regression tests. */
+    /*
+     * Stage 4.0
+     * Original regression tests.
+     */
     test_ipv4_tcp();
     test_ipv4_udp_vlan();
     test_arp_vlan_only();
@@ -470,7 +1135,10 @@ int main(void)
     test_truncated_vlan_rejected();
     test_non_gre_unsupported_ethertype_ignored();
 
-    /* Stage 4.1 regression tests. */
+    /*
+     * Stage 4.1
+     * Metadata and boundary tests.
+     */
     test_vlan_zero();
     test_qinq();
     test_tcp_zero_port();
@@ -479,6 +1147,46 @@ int main(void)
     test_ipv6_six_extensions();
     test_ipv6_seven_extensions();
 
+    /*
+     * Stage 4.2
+     * Ethernet and VLAN boundaries.
+     */
+    test_truncated_ethernet();
+    test_excessive_vlan_depth();
+
+    /*
+     * IPv4 header validation.
+     */
+    test_truncated_ipv4();
+    test_ipv4_icmp();
+    test_ipv4_options();
+    test_ipv4_invalid_ihl();
+    test_ipv4_invalid_total_length();
+
+    /*
+     * IPv4 fragmentation.
+     */
+    test_ipv4_first_fragment();
+    test_ipv4_noninitial_fragment();
+
+    /*
+     * IPv6 extensions and fragmentation.
+     */
+    test_ipv6_authentication_header();
+    test_ipv6_atomic_fragment();
+    test_ipv6_noninitial_fragment();
+    test_ipv6_malformed_extension();
+
+    /*
+     * Malformed transport headers.
+     */
+    test_truncated_tcp();
+    test_invalid_tcp_data_offset();
+    test_invalid_udp_length();
+
+    /*
+     * Report test results.
+     */
     if (failures) {
         fprintf(
             stderr,
@@ -489,7 +1197,7 @@ int main(void)
     }
 
     printf(
-        "PASS: 18 packet-parser scenarios; "
+        "PASS: 34 packet-parser scenarios; "
         "packet_event ABI v%d is %zu bytes.\n",
         PACKET_EVENT_ABI_VERSION,
         sizeof(struct packet_event));
