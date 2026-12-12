@@ -50,3 +50,18 @@ clean:
 	rm -f $(EVENT_GENERATOR)
 	rm -f $(EVENT_FIXTURE)
 	rm -f internal/ebpf/bpf_*.go internal/ebpf/*.o
+	rm -f bin/packet_parser_test_sanitized
+
+.PHONY: test-c-sanitize
+
+test-c-sanitize:
+	mkdir -p bin
+	clang -std=gnu11 -O1 -g \
+		-Wall -Wextra -Werror \
+		-fsanitize=address,undefined \
+		-fno-sanitize-recover=all \
+		-fno-omit-frame-pointer \
+		-Ibpf \
+		bpf/tests/packet_parser_test.c \
+		-o bin/packet_parser_test_sanitized
+	./bin/packet_parser_test_sanitized
