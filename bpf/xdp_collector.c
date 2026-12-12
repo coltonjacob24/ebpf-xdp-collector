@@ -47,10 +47,15 @@ int xdp_collector(struct xdp_md *ctx)
 
     struct parsed_packet packet = {};
 
-    if (!parse_packet(data, data_end, &packet)) {
+    if (!parse_packet_ctx(
+            ctx,
+            data,
+            data_end,
+            &packet)) {
+
         if (counter)
             counter->parse_failed++;
-        
+
         return XDP_PASS;
     }
 
