@@ -1117,11 +1117,642 @@ static void test_invalid_udp_length(void)
           "Oversized UDP length suppresses ports");
 }
 
+
+static void test_gre_inner_arp(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 701, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN + FIX_ARP_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off, 0, ETH_P_ARP);
+
+    add_arp(f.data + off, 1);
+
+    CHECK(parse(&f, &p),
+          "GRE inner ARP parses");
+
+    CHECK(p.event_type == PACKET_EVENT_TYPE_ARP,
+          "GRE inner ARP event type");
+
+    CHECK(p.vlan_id == 701 &&
+          p.vlan_tag_count == 1,
+          "GRE ARP preserves outer VLAN");
+
+    CHECK(p.valid == 0,
+          "GRE ARP exports VLAN only");
+
+    CHECK(p.address_family == 0 &&
+          p.protocol == 0,
+          "GRE ARP clears outer IP metadata");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0 &&
+          p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "GRE ARP has no transport metadata");
+}
+
+static void test_gre_inner_ipv6_tcp(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 702, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN +
+        FIX_IPV6_LEN +
+        FIX_TCP_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off, 0, ETH_P_IPV6);
+
+    add_ipv6_addr(
+        f.data + off,
+        IPPROTO_TCP,
+        FIX_TCP_LEN,
+        "2001:db8:1::100",
+        "2001:db8:2::200");
+
+    off += FIX_IPV6_LEN;
+
+    add_tcp(f.data + off, 54321, 443);
+
+    CHECK(parse(&f, &p),
+          "GRE inner IPv6 TCP parses");
+
+    CHECK(p.address_family == 6,
+          "GRE inner IPv6 address family");
+
+    CHECK(address_equals(
+              p.src_addr,
+              AF_INET6,
+              "2001:db8:1::100"),
+          "GRE inner IPv6 source");
+
+    CHECK(address_equals(
+              p.dst_addr,
+              AF_INET6,
+              "2001:db8:2::200"),
+          "GRE inner IPv6 destination");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "GRE inner IPv6 TCP protocol");
+
+    CHECK(p.tcp_src_port == 54321 &&
+          p.tcp_dst_port == 443,
+          "GRE inner IPv6 TCP ports");
+
+    CHECK(p.vlan_id == 702,
+          "GRE inner IPv6 outer VLAN");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO |
+           PACKET_VALID_TCP),
+          "GRE inner IPv6 TCP validity");
+}
+
+static void test_gre_outer_ipv6(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 703, ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN +
+        FIX_IPV4_LEN +
+        FIX_UDP_LEN);
+
+    off += FIX_IPV6_LEN;
+
+    off += add_gre(
+        f.data + off, 0, ETH_P_IP);
+
+    add_ipv4_addr(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN,
+        "192.0.2.50",
+        "198.51.100.60");
+
+    off += FIX_IPV4_LEN;
+
+    add_udp(f.data + off, 5353, 53);
+
+    CHECK(parse(&f, &p),
+          "GRE over outer IPv6 parses");
+
+    CHECK(p.address_family == 4,
+          "GRE over IPv6 uses inner family");
+
+    CHECK(address_equals(
+              p.src_addr,
+              AF_INET,
+              "192.0.2.50"),
+          "GRE over IPv6 inner source");
+
+    CHECK(address_equals(
+              p.dst_addr,
+              AF_INET,
+              "198.51.100.60"),
+          "GRE over IPv6 inner destination");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "GRE over IPv6 inner protocol");
+
+    CHECK(p.udp_src_port == 5353 &&
+          p.udp_dst_port == 53,
+          "GRE over IPv6 inner UDP ports");
+
+    CHECK(p.vlan_id == 703 &&
+          p.vlan_tag_count == 1,
+          "GRE over IPv6 preserves outer VLAN");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO |
+           PACKET_VALID_UDP),
+          "GRE over IPv6 metadata validity");
+}
+
+
+static void check_gre_optional_fields(
+    uint16_t flags,
+    size_t expected_header_len)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 704, ETH_P_IP);
+
+    size_t gre_len = gre_header_len(flags);
+
+    CHECK(gre_len == expected_header_len,
+          "GRE optional header length");
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        gre_len +
+        FIX_IPV4_LEN +
+        FIX_TCP_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off,
+        flags,
+        ETH_P_IP);
+
+    add_ipv4_addr(
+        f.data + off,
+        IPPROTO_TCP,
+        FIX_TCP_LEN,
+        "192.0.2.80",
+        "198.51.100.90");
+
+    off += FIX_IPV4_LEN;
+
+    add_tcp(f.data + off, 45678, 8443);
+
+    CHECK(parse(&f, &p),
+          "GRE optional fields parse");
+
+    CHECK(p.protocol == IPPROTO_TCP,
+          "GRE optional fields inner protocol");
+
+    CHECK(address_equals(
+              p.src_addr,
+              AF_INET,
+              "192.0.2.80"),
+          "GRE optional fields inner source");
+
+    CHECK(address_equals(
+              p.dst_addr,
+              AF_INET,
+              "198.51.100.90"),
+          "GRE optional fields inner destination");
+
+    CHECK(p.tcp_src_port == 45678 &&
+          p.tcp_dst_port == 8443,
+          "GRE optional fields transport offset");
+
+    CHECK(p.vlan_id == 704,
+          "GRE optional fields preserve VLAN");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO |
+           PACKET_VALID_TCP),
+          "GRE optional fields validity");
+}
+
+static void test_gre_checksum(void)
+{
+    check_gre_optional_fields(
+        FIX_GRE_CHECKSUM,
+        8);
+}
+
+static void test_gre_sequence(void)
+{
+    check_gre_optional_fields(
+        FIX_GRE_SEQUENCE,
+        8);
+}
+
+static void test_gre_combined_optional_fields(void)
+{
+    check_gre_optional_fields(
+        FIX_GRE_CHECKSUM |
+        FIX_GRE_KEY |
+        FIX_GRE_SEQUENCE,
+        16);
+}
+
+
+static void test_gre_vlan_separation(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 705, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN +
+        FIX_ETH_LEN +
+        FIX_VLAN_LEN +
+        FIX_IPV4_LEN +
+        FIX_UDP_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off,
+        0,
+        ETH_P_TEB);
+
+    off += add_eth(
+        f.data + off,
+        ETH_P_8021Q);
+
+    off += add_vlan(
+        f.data + off,
+        999,
+        ETH_P_IP);
+
+    add_ipv4_addr(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN,
+        "192.0.2.70",
+        "198.51.100.80");
+
+    off += FIX_IPV4_LEN;
+
+    add_udp(f.data + off, 12345, 53);
+
+    CHECK(parse(&f, &p),
+          "GRE inner VLAN parses");
+
+    CHECK(p.vlan_id == 705,
+          "GRE retains outer VLAN rather than inner");
+
+    CHECK(p.vlan_tag_count == 1,
+          "GRE inner VLAN excluded from outer count");
+
+    CHECK(p.protocol == IPPROTO_UDP,
+          "GRE inner VLAN UDP protocol");
+
+    CHECK(p.udp_src_port == 12345 &&
+          p.udp_dst_port == 53,
+          "GRE inner VLAN UDP ports");
+
+    CHECK(address_equals(
+              p.src_addr,
+              AF_INET,
+              "192.0.2.70"),
+          "GRE inner VLAN source address");
+
+    CHECK(address_equals(
+              p.dst_addr,
+              AF_INET,
+              "198.51.100.80"),
+          "GRE inner VLAN destination address");
+
+    CHECK(p.valid ==
+          (PACKET_VALID_ADDR |
+           PACKET_VALID_PROTO |
+           PACKET_VALID_UDP),
+          "GRE inner VLAN validity");
+}
+
+
+static void test_gre_truncated_base_header(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        3);
+
+    CHECK(!parse(&f, &p),
+          "Truncated GRE base header rejected");
+}
+
+static void test_gre_truncated_optional_header(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data, ETH_P_IP);
+
+    /*
+     * GRE key flag requires an additional
+     * four bytes, but only two are available.
+     */
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN + 2);
+
+    off += FIX_IPV4_LEN;
+
+    be16(f.data + off, FIX_GRE_KEY);
+    be16(f.data + off + 2, ETH_P_IP);
+    be16(f.data + off + 4, 0x1234);
+
+    CHECK(!parse(&f, &p),
+          "Truncated GRE optional header rejected");
+}
+
+static void test_gre_unsupported_version(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN + FIX_IPV4_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    /*
+     * GRE version 1 is not supported
+     * by the current version-0 parser.
+     */
+    off += add_gre(
+        f.data + off,
+        0x0001,
+        ETH_P_IP);
+
+    add_ipv4(
+        f.data + off,
+        IPPROTO_ICMP,
+        0);
+
+    CHECK(!parse(&f, &p),
+          "Unsupported GRE version rejected");
+}
+
+static void test_gre_routing_flag(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_eth(
+        f.data, ETH_P_IP);
+
+    f.len = off + add_ipv4(
+        f.data + off,
+        IPPROTO_GRE,
+        FIX_GRE_LEN + FIX_IPV4_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off,
+        FIX_GRE_ROUTING,
+        ETH_P_IP);
+
+    add_ipv4(
+        f.data + off,
+        IPPROTO_ICMP,
+        0);
+
+    CHECK(!parse(&f, &p),
+          "Unsupported GRE routing flag rejected");
+}
+
+static void test_gre_fragmented_outer_packet(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 706, ETH_P_IP);
+
+    unsigned char *ip = f.data + off;
+
+    f.len = off + add_ipv4(
+        ip,
+        IPPROTO_GRE,
+        FIX_GRE_LEN +
+        FIX_IPV4_LEN +
+        FIX_UDP_LEN);
+
+    /*
+     * Case A: first fragment with
+     * More Fragments flag enabled.
+     */
+    be16(ip + 6, 0x2000);
+
+    off += FIX_IPV4_LEN;
+
+    off += add_gre(
+        f.data + off,
+        0,
+        ETH_P_IP);
+
+    add_ipv4(
+        f.data + off,
+        IPPROTO_UDP,
+        FIX_UDP_LEN);
+
+    off += FIX_IPV4_LEN;
+
+    add_udp(f.data + off, 1234, 53);
+
+    CHECK(!parse(&f, &p),
+          "Fragmented outer GRE rejected");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case B: noninitial fragment.
+     */
+    be16(ip + 6, 0x0001);
+
+    CHECK(!parse(&f, &p),
+          "Noninitial outer GRE fragment rejected");
+}
+
+
+static void test_truncated_arp(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 707, ETH_P_ARP);
+
+    add_arp(f.data + off, 1);
+
+    f.len = off + FIX_ARP_LEN - 1;
+
+    CHECK(!parse(&f, &p),
+          "Truncated ARP rejected");
+}
+
+static void test_invalid_arp_address_lengths(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 708, ETH_P_ARP);
+
+    f.len = off + add_arp(
+        f.data + off, 1);
+
+    unsigned char *arp = f.data + off;
+
+    /*
+     * Case A: invalid Ethernet
+     * hardware address length.
+     */
+    arp[4] = 5;
+
+    CHECK(!parse(&f, &p),
+          "Invalid ARP hardware length rejected");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case B: invalid IPv4
+     * protocol address length.
+     */
+    arp[4] = 6;
+    arp[5] = 16;
+
+    CHECK(!parse(&f, &p),
+          "Invalid ARP protocol length rejected");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case C: unsupported hardware type.
+     */
+    arp[5] = 4;
+    be16(arp, 2);
+
+    CHECK(!parse(&f, &p),
+          "Unsupported ARP hardware type rejected");
+
+    memset(&p, 0, sizeof(p));
+
+    /*
+     * Case D: unsupported protocol type.
+     */
+    be16(arp, 1);
+    be16(arp + 2, ETH_P_IPV6);
+
+    CHECK(!parse(&f, &p),
+          "Unsupported ARP protocol type rejected");
+}
+
+static void test_ipv6_no_next_header(void)
+{
+    struct frame f = {0};
+    struct parsed_packet p = {0};
+
+    size_t off = add_vlan_eth(
+        &f, 709, ETH_P_IPV6);
+
+    f.len = off + add_ipv6(
+        f.data + off,
+        IPPROTO_NONE,
+        0);
+
+    CHECK(parse(&f, &p),
+          "IPv6 No Next Header parses");
+
+    CHECK(p.protocol == IPPROTO_NONE,
+          "IPv6 protocol 59 retained");
+
+    CHECK(p.protocol_kind ==
+          PACKET_PROTOCOL_KIND_IPPROTO,
+          "IPv6 No Next Header protocol kind");
+
+    CHECK(p.address_family == 6,
+          "IPv6 No Next Header address family");
+
+    CHECK(p.pkt_len == FIX_IPV6_LEN,
+          "IPv6 zero payload packet length");
+
+    CHECK(p.vlan_id == 709 &&
+          p.vlan_tag_count == 1,
+          "IPv6 No Next Header VLAN");
+
+    CHECK(p.valid == PACKET_VALID_PROTO,
+          "IPv6 No Next Header protocol validity");
+
+    CHECK(p.tcp_src_port == 0 &&
+          p.tcp_dst_port == 0 &&
+          p.udp_src_port == 0 &&
+          p.udp_dst_port == 0,
+          "IPv6 No Next Header has no ports");
+}
+
 int main(void)
 {
     /*
      * Stage 4.0
-     * Original regression tests.
+     * Original regression tests (11).
      */
     test_ipv4_tcp();
     test_ipv4_udp_vlan();
@@ -1137,7 +1768,7 @@ int main(void)
 
     /*
      * Stage 4.1
-     * Metadata and boundary tests.
+     * Metadata and boundary tests (7).
      */
     test_vlan_zero();
     test_qinq();
@@ -1149,43 +1780,55 @@ int main(void)
 
     /*
      * Stage 4.2
-     * Ethernet and VLAN boundaries.
+     * Malformed packets and fragmentation (16).
      */
     test_truncated_ethernet();
     test_excessive_vlan_depth();
 
-    /*
-     * IPv4 header validation.
-     */
     test_truncated_ipv4();
     test_ipv4_icmp();
     test_ipv4_options();
     test_ipv4_invalid_ihl();
     test_ipv4_invalid_total_length();
 
-    /*
-     * IPv4 fragmentation.
-     */
     test_ipv4_first_fragment();
     test_ipv4_noninitial_fragment();
 
-    /*
-     * IPv6 extensions and fragmentation.
-     */
     test_ipv6_authentication_header();
     test_ipv6_atomic_fragment();
     test_ipv6_noninitial_fragment();
     test_ipv6_malformed_extension();
 
-    /*
-     * Malformed transport headers.
-     */
     test_truncated_tcp();
     test_invalid_tcp_data_offset();
     test_invalid_udp_length();
 
     /*
-     * Report test results.
+     * Stage 4.3
+     * GRE and remaining edge cases (15).
+     */
+    test_gre_inner_arp();
+    test_gre_inner_ipv6_tcp();
+    test_gre_outer_ipv6();
+
+    test_gre_checksum();
+    test_gre_sequence();
+    test_gre_combined_optional_fields();
+
+    test_gre_vlan_separation();
+
+    test_gre_truncated_base_header();
+    test_gre_truncated_optional_header();
+    test_gre_unsupported_version();
+    test_gre_routing_flag();
+    test_gre_fragmented_outer_packet();
+
+    test_truncated_arp();
+    test_invalid_arp_address_lengths();
+    test_ipv6_no_next_header();
+
+    /*
+     * Report results.
      */
     if (failures) {
         fprintf(
@@ -1197,7 +1840,7 @@ int main(void)
     }
 
     printf(
-        "PASS: 34 packet-parser scenarios; "
+        "PASS: 49 packet-parser scenarios; "
         "packet_event ABI v%d is %zu bytes.\n",
         PACKET_EVENT_ABI_VERSION,
         sizeof(struct packet_event));
