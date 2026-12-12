@@ -47,7 +47,7 @@ int xdp_collector(struct xdp_md *ctx)
 
     struct parsed_packet packet = {};
 
-    if (!parse_ipv4_packet(data, data_end, &packet)) {
+    if (!parse_packet(data, data_end, &packet)) {
         if (counter)
             counter->parse_failed++;
         
@@ -77,17 +77,22 @@ int xdp_collector(struct xdp_md *ctx)
     }
 
     e->timestamp_ns = bpf_ktime_get_ns();
-    e->src_ip = packet.src_ip;
-    e->dst_ip = packet.dst_ip;
-    e->src_port = packet.src_port;
-    e->dst_port = packet.dst_port;
+    __builtin_memcpy(e->src_addr, packet.src_addr, sizeof(e->src_addr));
+    __builtin_memcpy(e->dst_addr, packet.dst_addr, sizeof(e->dst_addr));
+    e->tcp_src_port = packet.tcp_src_port;
+    e->tcp_dst_port = packet.tcp_dst_port;
+    e->udp_src_port = packet.udp_src_port;
+    e->udp_dst_port = packet.udp_dst_port;
     e->protocol = packet.protocol;
-    e->pad0 = 0;
     e->pkt_len = packet.pkt_len;
     e->ifindex = ctx->ingress_ifindex;
     e->vlan_id = packet.vlan_id;
     e->vlan_tag_count = packet.vlan_tag_count;
-    e->pad = 0;
+    e->address_family = packet.address_family;
+    e->event_type = packet.event_type;
+    e->protocol_kind = packet.protocol_kind;
+    e->reserved[0] = 0;
+    e->reserved[1] = 0;
 
     bpf_ringbuf_submit(e, 0);
 

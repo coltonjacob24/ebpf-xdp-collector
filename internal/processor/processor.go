@@ -4,9 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
-	"sync"
-	"strings"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -130,40 +129,40 @@ func (p *Processor) HandleEvent(raw []byte) {
 	interfaceName := resolver(event.IfIndex)
 
 	src_IP, dst_IP := "na", "na"
-	
-	protocol := strconv.ItoA(int(event.Protocol))
+
+	protocol := strconv.Itoa(int(event.Protocol))
 	tcp_src_port, tcp_dst_port := "na", "na"
 	udp_src_port, udp_dst_port := "na", "na"
 
 	if protocol == "6" || protocol == "17" {
 		if protocol == "6" {
-			tcp_src_port = strconv.ItoA(int(event.SourcePort))
-			tcp_dst_port = strconv.ItoA(int(event.DestPort))
+			tcp_src_port = strconv.Itoa(int(event.SourcePort))
+			tcp_dst_port = strconv.Itoa(int(event.DestPort))
 		} else {
-			udp_src_port = strconv.ItoA(int(event.SourcePort))
-			udp_dst_port = strconv.ItoA(int(event.DestPort))
+			udp_src_port = strconv.Itoa(int(event.SourcePort))
+			udp_dst_port = strconv.Itoa(int(event.DestPort))
 		}
 
 		src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
-		
+
 	} else {
 		if protocol != "" {
 			src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
 		}
 	}
-		
+
 	packet := influx.PacketEvent{
-		Timestamp:    packetTime,
-		SourceIP:     intToIP(event.SourceIP).String(),
-		DestIP:       intToIP(event.DestIP).String(),
-		TCPSourcePort:   tcp_src_port,
-		TCPDestPort:     tcp_dst_port,
-		UDPSourcePort:   udp_src_port,
-		UDPDestPort:     udp_dst_port,
-		Protocol:     protocol,
-		VLANID:       strconv.ItoA(int(event.VLANID)),
+		Timestamp:     packetTime,
+		SourceIP:      src_IP,
+		DestIP:        dst_IP,
+		TCPSourcePort: tcp_src_port,
+		TCPDestPort:   tcp_dst_port,
+		UDPSourcePort: udp_src_port,
+		UDPDestPort:   udp_dst_port,
+		Protocol:      protocol,
+		VLANID:        strconv.Itoa(int(event.VLANID)),
 	}
-	
+
 	if err := p.writer.Write(packet); err != nil {
 		p.writeErrors.Add(1)
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,12 +24,12 @@ var (
 
 // PacketEvent contains metadata only; packet payloads are never persisted.
 type PacketEvent struct {
-	Timestamp            time.Time
-	SourceIP, DestIP     string
+	Timestamp                  time.Time
+	SourceIP, DestIP           string
 	TCPSourcePort, TCPDestPort string
 	UDPSourcePort, UDPDestPort string
-	Protocol             string
-	VLANID               string
+	Protocol                   string
+	VLANID                     string
 }
 
 type WriterStats struct {
@@ -136,18 +135,18 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 func (w *Writer) Write(event PacketEvent) error {
 	point := influxdb3.NewPoint(
 		"network1",
-		map[string]string{					// Tags
-			"ip_src": event.SourceIP,
-			"ip_dst":   event.DestIP,
-			"proto":  event.Protocol,
+		map[string]string{ // Tags
+			"ip_src":     event.SourceIP,
+			"ip_dst":     event.DestIP,
+			"proto":      event.Protocol,
 			"FilterName": event.VlanID,
 		},
-		map[string]interface{}{				// Fields
-			"tcp_srcport":    event.TCPSourcePort,
-			"tcp_dstport":    event.TCPDestPort,
-			"udp_srcport":    event.UDPSourcePort,
-			"udp_dstport":    event.UDPDestPort,
-			"epoch_time": event.Timestamp
+		map[string]interface{}{ // Fields
+			"tcp_srcport": event.TCPSourcePort,
+			"tcp_dstport": event.TCPDestPort,
+			"udp_srcport": event.UDPSourcePort,
+			"udp_dstport": event.UDPDestPort,
+			"epoch_time":  event.Timestamp,
 		},
 		event.Timestamp,
 	)
