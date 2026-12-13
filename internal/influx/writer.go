@@ -139,24 +139,28 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 	return w, nil
 }
 
-func (w *Writer) Write(event PacketEvent) error {
-	point := influxdb3.NewPoint(
+func newPacketPoint(event PacketEvent) *influxdb3.Point {
+	return influxdb3.NewPoint(
 		"network1",
-		map[string]string{ // Tags
+		map[string]string{
 			"ip_src":     event.SourceIP,
 			"ip_dst":     event.DestIP,
 			"proto":      event.Protocol,
 			"FilterName": event.VLANID,
 		},
-		map[string]interface{}{ // Fields
+		map[string]interface{}{
 			"tcp_srcport": event.TCPSourcePort,
 			"tcp_dstport": event.TCPDestPort,
 			"udp_srcport": event.UDPSourcePort,
 			"udp_dstport": event.UDPDestPort,
-			"epoch_time":  event.Timestamp,
+			"epoch_time":  event.EpochTime,
 		},
 		event.Timestamp,
 	)
+}
+
+func (w *Writer) Write(event PacketEvent) error {
+	point := newPacketPoint(event)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -169,6 +173,7 @@ func (w *Writer) Write(event PacketEvent) error {
 	case w.queue <- point:
 		w.queued.Add(1)
 		return nil
+
 	default:
 		w.queueDropped.Add(1)
 		return ErrQueueFull
