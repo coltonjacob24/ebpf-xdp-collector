@@ -146,7 +146,7 @@ func (w *Writer) Write(event PacketEvent) error {
 			"ip_src":     event.SourceIP,
 			"ip_dst":     event.DestIP,
 			"proto":      event.Protocol,
-			"FilterName": event.VlanID,
+			"FilterName": event.VLANID,
 		},
 		map[string]interface{}{ // Fields
 			"tcp_srcport": event.TCPSourcePort,
