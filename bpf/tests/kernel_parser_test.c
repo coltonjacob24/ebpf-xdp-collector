@@ -17,7 +17,7 @@
 #include "packet_fixtures.h"
 
 #define BPF_OBJECT_PATH "bpf/xdp_collector.o"
-#define TEST_SAMPLE_RATE 16
+#define TEST_SAMPLE_RATE 1
 
 /*
  * Mirror the statistics map ABI defined
