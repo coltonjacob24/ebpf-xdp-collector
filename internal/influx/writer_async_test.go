@@ -163,6 +163,34 @@ func TestAsyncWriterInitialization(t *testing.T) {
 
 	w := newWriterWithClient(cfg, client)
 
+	if w == nil {
+		t.Fatal("writer is nil")
+	}
+
+	if w.queue == nil {
+		t.Fatal("event queue is nil")
+	}
+
+	if w.batchPipeline == nil {
+		t.Fatal("batch pipeline is nil")
+	}
+
+	if w.assemblerDone == nil {
+		t.Fatal("assembler completion channel is nil")
+	}
+
+	if w.done == nil {
+		t.Fatal("writer completion channel is nil")
+	}
+
+	if w.writeTimeout != defaultWriteTimeout {
+		t.Errorf(
+			"write timeout: got %s, want %s",
+			w.writeTimeout,
+			defaultWriteTimeout,
+		)
+	}
+
 	defer closeTestWriter(t, w)
 
 	if got := cap(w.queue); got != cfg.QueueSize {

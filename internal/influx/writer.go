@@ -171,12 +171,50 @@ func newWriterWithClientTimeout(
 	client pointClient,
 	writeTimeout time.Duration,
 ) *Writer {
-	return &Writer{
+	w := &Writer{
+		client: client,
+
+		queue: make(
+			chan *influxdb3.Point,
+			cfg.QueueSize,
+		),
+
+		batchPipeline: make(
+			chan []*influxdb3.Point,
+			batchPipelineCapacity,
+		),
+
+		option: influxdb3.WithPrecision(
+			influxdb3.Nanosecond,
+		),
+
 		batchSize:    cfg.BatchSize,
 		interval:     cfg.FlushInterval,
 		workers:      cfg.Workers,
 		writeTimeout: writeTimeout,
+
+		assemblerDone: make(chan struct{}),
+		done:          make(chan struct{}),
 	}
+
+	// Start database workers.
+	for i := 0; i < w.workers; i++ {
+		w.workerWG.Add(1)
+		go w.runWorker()
+	}
+
+	// Start the batch assembler.
+	go w.runAssembler()
+
+	// Signal completion after all asynchronous
+	// processing has finished.
+	go func() {
+		<-w.assemblerDone
+		w.workerWG.Wait()
+		close(w.done)
+	}()
+
+	return w
 }
 
 func newPacketPoint(event PacketEvent) *influxdb3.Point {
