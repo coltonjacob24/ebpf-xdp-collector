@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/clock"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/config"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/ebpf"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/influx"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	discardInfluxWrites = false // Change to false when writing to influxdb
+	discardInfluxWrites = true // Change to false when writing to influxdb
 )
 
 func main() {
@@ -32,6 +33,20 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	converter, err := clock.Calibrate(
+		clock.DefaultCalibrationSamples,
+	)
+	if err != nil {
+		return fmt.Errorf("calibrate system clock: %w", err)
+	}
+
+	log.Printf(
+		"clock calibrated: offset_ns=%d uncertainty_ns=%d samples=%d",
+		converter.OffsetNS(),
+		converter.UncertaintyNS(),
+		clock.DefaultCalibrationSamples,
+	)
 
 	ctx, stopSignal := signal.NotifyContext(
 		context.Background(),
@@ -66,7 +81,7 @@ func run() error {
 		eventWriter = influxWriter
 	}
 
-	proc := processor.New(eventWriter)
+	proc := processor.New(eventWriter, converter)
 
 	log.Printf(
 		"starting metadata collector on interfaces: %v",
@@ -130,6 +145,7 @@ collection:
 			"events_submitted=%d\n"+
 			"events_received=%d\n"+
 			"parse_errors=%d\n"+
+			"timestamp_errors=%d\n"+
 			"processor_write_errors=%d\n"+
 			"queued=%d\n"+
 			"queue_dropped=%d\n"+
@@ -142,6 +158,7 @@ collection:
 		finalXDPStats.EventsSubmitted,
 		processorStats.Events,
 		processorStats.ParseErrors,
+		processorStats.TimestampErrors,
 		processorStats.WriteErrors,
 		writerStats.Queued,
 		writerStats.QueueDropped,
@@ -191,11 +208,16 @@ func reportStats(
 ) {
 	xdpStats, err := loader.Stats()
 	if err != nil {
-		log.Printf("%s: read XDP statistics: %v", label, err)
+		log.Printf(
+			"%s: read XDP statistics: %v",
+			label,
+			err,
+		)
 		return
 	}
 
 	processorStats := proc.Stats()
+
 	var writerStats influx.WriterStats
 
 	if writer != nil {
@@ -210,6 +232,7 @@ func reportStats(
 			"events_submitted=%d\n"+
 			"events_received=%d\n"+
 			"parse_errors=%d\n"+
+			"timestamp_errors=%d\n"+
 			"processor_write_errors=%d\n"+
 			"queued=%d\n"+
 			"queue_dropped=%d\n"+
@@ -223,6 +246,7 @@ func reportStats(
 		xdpStats.EventsSubmitted,
 		processorStats.Events,
 		processorStats.ParseErrors,
+		processorStats.TimestampErrors,
 		processorStats.WriteErrors,
 		writerStats.Queued,
 		writerStats.QueueDropped,
