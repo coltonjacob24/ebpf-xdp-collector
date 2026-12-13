@@ -23,13 +23,20 @@ var (
 )
 
 // PacketEvent contains metadata only; packet payloads are never persisted.
+
 type PacketEvent struct {
-	Timestamp                  time.Time
-	SourceIP, DestIP           string
-	TCPSourcePort, TCPDestPort string
-	UDPSourcePort, UDPDestPort string
-	Protocol                   string
-	VLANID                     string
+	Timestamp time.Time
+	EpochTime int64
+
+	SourceIP string
+	DestIP   string
+	Protocol string
+	VLANID   string
+
+	TCPSourcePort string
+	TCPDestPort   string
+	UDPSourcePort string
+	UDPDestPort   string
 }
 
 type WriterStats struct {

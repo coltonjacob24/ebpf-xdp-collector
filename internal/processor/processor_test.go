@@ -3,401 +3,521 @@ package processor
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
-	"time"
 
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/clock"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/influx"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/packet"
 )
 
-type mockWriter struct {
+const (
+	fixtureMonotonicNS int64 = 1234567890123456789
+	fixtureEpochNS     int64 = 1797000000000000123
+)
+
+// captureWriter records accepted events for assertions.
+type captureWriter struct {
+	mu     sync.Mutex
 	events []influx.PacketEvent
 	err    error
 }
 
-func (m *mockWriter) Write(event influx.PacketEvent) error {
-	m.events = append(m.events, event)
-	return m.err
+func (w *captureWriter) Write(
+	event influx.PacketEvent,
+) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.err != nil {
+		return w.err
+	}
+
+	w.events = append(w.events, event)
+
+	return nil
 }
 
-func makeRawEvent() []byte {
-	raw := make([]byte, packetEventSize)
-	binary.LittleEndian.PutUint64(raw[0:8], 1_000_000_000) // timestamp
-	binary.LittleEndian.PutUint32(raw[8:12], 0x0A01A8C0)   // source IP
-	binary.LittleEndian.PutUint32(raw[12:16], 0x0500000A)  // dest IP
-	binary.LittleEndian.PutUint16(raw[16:18], 54321)       // source port
-	binary.LittleEndian.PutUint16(raw[18:20], 443)         // dest port
+func (w *captureWriter) snapshot() []influx.PacketEvent {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
-	raw[20] = 6 // protocol (TCP)
-	raw[21] = 0
-	binary.LittleEndian.PutUint16(raw[22:24], 60) // packet length
-	binary.LittleEndian.PutUint32(raw[24:28], 4242)
-	binary.LittleEndian.PutUint16(raw[28:30], 100)
-	raw[30] = 1
+	return append(
+		[]influx.PacketEvent(nil),
+		w.events...,
+	)
+}
+
+func testClock(t testing.TB) clock.Converter {
+	t.Helper()
+
+	converter, err := clock.NewConverter(
+		fixtureMonotonicNS,
+		fixtureEpochNS,
+		0,
+	)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return converter
+}
+
+func loadFixture(
+	t testing.TB,
+	name string,
+) []byte {
+	t.Helper()
+
+	path := filepath.Join(
+		"..",
+		"packet",
+		"testdata",
+		name+".bin",
+	)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(raw) != packet.EventSize {
+		t.Fatalf(
+			"fixture size = %d, want %d",
+			len(raw),
+			packet.EventSize,
+		)
+	}
 
 	return raw
 }
 
-func TestParseRawEvent(t *testing.T) {
-	raw := makeRawEvent()
+func assertStats(
+	t *testing.T,
+	p *Processor,
+	want Stats,
+) {
+	t.Helper()
 
-	event, err := parseRawEvent(raw)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if event.Timestamp != 1_000_000_000 {
-		t.Errorf("unexpected timestamp: got %d, want %d", event.Timestamp, 1_000_000_000)
-	}
-
-	if event.SourceIP != 0x0A01A8C0 {
-		t.Errorf("unexpected source IP: got %x, want %x", event.SourceIP, 0x0A01A8C0)
-	}
-
-	if event.DestIP != 0x0500000A {
-		t.Errorf("unexpected dest IP: got %x, want %x", event.DestIP, 0x0500000A)
-	}
-
-	if event.SourcePort != 54321 {
-		t.Errorf("unexpected source port: got %d, want %d", event.SourcePort, 54321)
-	}
-
-	if event.DestPort != 443 {
-		t.Errorf("unexpected dest port: got %d, want %d", event.DestPort, 443)
-	}
-
-	if event.Protocol != 6 {
-		t.Errorf("unexpected protocol: got %d, want %d", event.Protocol, 6)
-	}
-
-	if event.PktLen != 60 {
-		t.Errorf("unexpected packet length: got %d, want %d", event.PktLen, 60)
-	}
-
-	if event.IfIndex != 4242 {
-		t.Errorf("unexpected interface index: got %d, want 4242", event.IfIndex)
-	}
-
-	if event.VLANID != 100 {
-		t.Errorf("VLAN ID = %d, want 100", event.VLANID)
-	}
-
-	if event.VLANTagCount != 1 {
-		t.Errorf("VLAN tag count = %d, want 1", event.VLANTagCount)
+	if got := p.Stats(); got != want {
+		t.Fatalf(
+			"Stats mismatch\n got: %+v\nwant: %+v",
+			got,
+			want,
+		)
 	}
 }
 
-func TestParseRawEventRejectsInvalidSize(t *testing.T) {
+func TestProcessorIPv4TCP(t *testing.T) {
+	writer := &captureWriter{}
+
+	p := New(writer, testClock(t))
+
+	p.HandleEvent(loadFixture(t, "ipv4_tcp"))
+
+	events := writer.snapshot()
+
+	if len(events) != 1 {
+		t.Fatalf(
+			"received %d events, want 1",
+			len(events),
+		)
+	}
+
+	got := events[0]
+
+	if got.SourceIP != "192.0.2.10" ||
+		got.DestIP != "198.51.100.20" ||
+		got.Protocol != "6" ||
+		got.VLANID != "123" ||
+		got.TCPSourcePort != "54321" ||
+		got.TCPDestPort != "443" ||
+		got.UDPSourcePort != "na" ||
+		got.UDPDestPort != "na" {
+		t.Fatalf("Unexpected metadata: %+v", got)
+	}
+
+	if got.EpochTime != fixtureEpochNS {
+		t.Fatalf(
+			"epoch_time = %d, want %d",
+			got.EpochTime,
+			fixtureEpochNS,
+		)
+	}
+
+	if got.Timestamp.UnixNano() != got.EpochTime {
+		t.Fatal("Point and field timestamps differ")
+	}
+
+	assertStats(t, p, Stats{
+		Events: 1,
+	})
+}
+
+func TestProcessorCFixtures(t *testing.T) {
 	tests := []struct {
 		name string
-		size int
+		want [8]string
 	}{
-		{"empty", 0},
-		{"too short", 31},
-		{"oversized", 33},
+		{
+			"ipv4_tcp",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"6", "123",
+				"54321", "443", "na", "na",
+			},
+		},
+		{
+			"ipv4_udp",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"17", "na",
+				"na", "na", "12345", "53",
+			},
+		},
+		{
+			"ipv4_icmp",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"1", "101",
+				"na", "na", "na", "na",
+			},
+		},
+		{
+			"arp",
+			[8]string{
+				"na", "na", "na", "200",
+				"na", "na", "na", "na",
+			},
+		},
+		{
+			"ipv6_tcp",
+			[8]string{
+				"na", "na", "6", "300",
+				"na", "na", "na", "na",
+			},
+		},
+		{
+			"gre_ipv4_tcp",
+			[8]string{
+				"192.0.2.100", "198.51.100.200",
+				"6", "400",
+				"54321", "8443", "na", "na",
+			},
+		},
+		{
+			"gre_ipv6_udp",
+			[8]string{
+				"2001:db8:10::1", "2001:db8:20::2",
+				"17", "600",
+				"na", "na", "12345", "53",
+			},
+		},
+		{
+			"gre_unknown_ethertype",
+			[8]string{
+				"na", "na", "34997", "401",
+				"na", "na", "na", "na",
+			},
+		},
+		{
+			"vlan_zero",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"17", "0",
+				"na", "na", "1234", "53",
+			},
+		},
+		{
+			"tcp_port_zero",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"6", "na",
+				"0", "443", "na", "na",
+			},
+		},
+		{
+			"ipv4_fragment",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"6", "500",
+				"na", "na", "na", "na",
+			},
+		},
+		{
+			"qinq_tcp",
+			[8]string{
+				"192.0.2.10", "198.51.100.20",
+				"6", "200",
+				"12345", "443", "na", "na",
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := parseRawEvent(make([]byte, tt.size)); err == nil {
-				t.Fatalf("expected size error for %d", tt.size)
-			}
-		})
-	}
-}
+			writer := &captureWriter{}
+			p := New(writer, testClock(t))
 
-func TestHandleEventProducesCorrectInfluxMetadata(t *testing.T) {
-	writer := &mockWriter{}
+			p.HandleEvent(loadFixture(t, tt.name))
 
-	p := &Processor{
-		writer: writer,
-	}
+			events := writer.snapshot()
 
-	p.HandleEvent(makeRawEvent())
-
-	if len(writer.events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(writer.events))
-	}
-
-	got := writer.events[0]
-
-	checks := []struct {
-		name string
-		got  string
-		want string
-	}{
-		{"source IP", got.SourceIP, "192.168.1.10"},
-		{"destination IP", got.DestIP, "10.0.0.5"},
-		{"protocol", got.Protocol, "TCP"},
-	}
-
-	for _, check := range checks {
-		if check.got != check.want {
-			t.Errorf("%s: got %q, want %q", check.name, check.got, check.want)
-		}
-	}
-
-	if got.SourcePort != 54321 {
-		t.Errorf("source port = %d", got.SourcePort)
-	}
-
-	if got.DestPort != 443 {
-		t.Errorf("destination port = %d", got.DestPort)
-	}
-
-	if got.PktLen != 60 {
-		t.Errorf("packet length = %d", got.PktLen)
-	}
-
-	if got.Timestamp.IsZero() {
-		t.Error("timestamp should not be zero")
-	}
-
-	if got.IfIndex != 4242 {
-		t.Errorf("interface index = %d, want 4242", got.IfIndex)
-	}
-
-	if got.Interface != "ifindex-4242" {
-		t.Errorf("interface = %q, want %q", got.Interface, "ifindex-4242")
-	}
-
-	if got.VLANID != 100 {
-		t.Errorf("VLAN ID = %d, want 100", got.VLANID)
-	}
-
-	if got.VLANTagCount != 1 {
-		t.Errorf("VLAN tag count = %d, want 1", got.VLANTagCount)
-	}
-}
-
-func TestHandleEventProtocolMapping(t *testing.T) {
-	tests := []struct {
-		protocol uint8
-		want     string
-	}{
-		{1, "ICMP"},
-		{6, "TCP"},
-		{17, "UDP"},
-		{99, "UNKNOWN(99)"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			writer := &mockWriter{}
-			p := &Processor{writer: writer}
-
-			raw := makeRawEvent()
-			raw[20] = tt.protocol
-
-			p.HandleEvent(raw)
-
-			if len(writer.events) != 1 {
-				t.Fatal("expected one event")
+			if len(events) != 1 {
+				t.Fatalf(
+					"received %d events, want 1",
+					len(events),
+				)
 			}
 
-			if got := writer.events[0].Protocol; got != tt.want {
-				t.Errorf("protocol = %q, want %q", got, tt.want)
+			event := events[0]
+
+			got := [8]string{
+				event.SourceIP,
+				event.DestIP,
+				event.Protocol,
+				event.VLANID,
+				event.TCPSourcePort,
+				event.TCPDestPort,
+				event.UDPSourcePort,
+				event.UDPDestPort,
 			}
-		})
-	}
-}
 
-func TestHandleEventDoesNotWriteMalformedEvent(t *testing.T) {
-	writer := &mockWriter{}
-	p := &Processor{writer: writer}
+			if got != tt.want {
+				t.Fatalf(
+					"Metadata mismatch\n"+
+						" got: %v\n"+
+						"want: %v",
+					got,
+					tt.want,
+				)
+			}
 
-	p.HandleEvent(make([]byte, 10))
+			if event.EpochTime != fixtureEpochNS ||
+				event.Timestamp.UnixNano() != fixtureEpochNS {
+				t.Fatalf(
+					"Timestamp mismatch: point=%d field=%d",
+					event.Timestamp.UnixNano(),
+					event.EpochTime,
+				)
+			}
 
-	if len(writer.events) != 0 {
-		t.Fatal("malformed event reached writer")
-	}
+			assertStats(t, p, Stats{
+				Events: 1,
+			})
 
-	stats := p.Stats()
-
-	if stats.ParseErrors != 1 {
-		t.Errorf("parse errors = %d, want 1", stats.ParseErrors)
-	}
-}
-
-func TestHandleEventCountsWriteErrors(t *testing.T) {
-	writer := &mockWriter{
-		err: errors.New("simulated InfluxDB failure"),
-	}
-
-	p := &Processor{writer: writer}
-	p.HandleEvent(makeRawEvent())
-
-	if p.Stats().WriteErrors != 1 {
-		t.Error("expected one write error")
-	}
-}
-
-func TestMonotonicTimestampConversion(t *testing.T) {
-	offset := int64(1_700_000_000_000_000_000)
-	monotonic := uint64(5_000_000_000)
-
-	got := time.Unix(0, int64(monotonic)+offset).UTC()
-	want := time.Unix(0, offset+int64(monotonic)).UTC()
-
-	if !got.Equal(want) {
-		t.Errorf("timestamp = %v, want %v", got, want)
-	}
-}
-
-func TestParseRawEventUsesAlignedPacketLengthOffset(t *testing.T) {
-	raw := make([]byte, packetEventSize)
-	binary.LittleEndian.PutUint64(raw[0:8], 1_700_000_000_000_000_000)
-	binary.LittleEndian.PutUint32(raw[8:12], 0x0100007f)
-	binary.LittleEndian.PutUint32(raw[12:16], 0x0200007f)
-	binary.LittleEndian.PutUint16(raw[16:18], 8080)
-	binary.LittleEndian.PutUint16(raw[18:20], 443)
-	raw[20] = 6
-	raw[21] = 0xff
-	binary.LittleEndian.PutUint16(raw[22:24], 1500)
-	got, err := parseRawEvent(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if got.SourcePort != 8080 || got.DestPort != 443 || got.PktLen != 1500 {
-		t.Fatalf("decoded fields: %+v", got)
-	}
-}
-
-func TestParseRawEventRejectsWrongSize(t *testing.T) {
-	for _, n := range []int{packetEventSize - 1, packetEventSize + 1} {
-		if _, err := parseRawEvent(make([]byte, n)); err == nil {
-			t.Fatalf("expected size error for %d", n)
-		}
-	}
-}
-
-func TestParseCGeneratedEvent(t *testing.T) {
-	// The Go test runs from internal/processor.
-	fixturePath := "../../bin/packet_event.bin"
-
-	raw, err := os.ReadFile(fixturePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			t.Skip("C event fixture not found; run make generate-event first")
-		}
-		t.Fatalf("failed to read C event fixture: %v", err)
-	}
-
-	if len(raw) != packetEventSize {
-		t.Fatalf("fixture size = %d, want %d", len(raw), packetEventSize)
-	}
-
-	// Verify raw C struct decoding.
-	event, err := parseRawEvent(raw)
-	if err != nil {
-		t.Fatalf("failed to parse C-generated event: %v", err)
-	}
-
-	checks := []struct {
-		name string
-		got  uint64
-		want uint64
-	}{
-		{"timestamp", event.Timestamp, 1234567890123},
-		{"source IP", uint64(event.SourceIP), uint64(0x0A01A8C0)},
-		{"destination IP", uint64(event.DestIP), uint64(0x1900000A)},
-		{"source port", uint64(event.SourcePort), 54321},
-		{"destination port", uint64(event.DestPort), 443},
-		{"protocol", uint64(event.Protocol), 6},
-		{"packet length", uint64(event.PktLen), 1500},
-		{"interface index", uint64(event.IfIndex), 4242},
-		{"VLAN ID", uint64(event.VLANID), 100},
-		{"VLAN tag count", uint64(event.VLANTagCount), 1},
-	}
-
-	for _, check := range checks {
-		if check.got != check.want {
-			t.Errorf(
-				"%s: got %d (0x%x), want %d (0x%x)",
-				check.name,
-				check.got,
-				check.got,
-				check.want,
-				check.want,
+			t.Logf(
+				"point=%d epoch_time=%d metadata=%v",
+				event.Timestamp.UnixNano(),
+				event.EpochTime,
+				got,
 			)
-		}
+		})
+	}
+}
+
+func TestProcessorRejectsInvalidSize(t *testing.T) {
+	writer := &captureWriter{}
+	p := New(writer, testClock(t))
+
+	for _, size := range []int{
+		0, 31, 32, 63, 65, 128,
+	} {
+		p.HandleEvent(make([]byte, size))
 	}
 
-	// Verify the decoded event also maps correctly into Influx metadata.
-	writer := &mockWriter{}
-	p := &Processor{writer: writer}
+	if len(writer.snapshot()) != 0 {
+		t.Fatal("Invalid records reached writer")
+	}
+
+	assertStats(t, p, Stats{
+		Events:      6,
+		ParseErrors: 6,
+	})
+}
+
+func TestProcessorRejectsInvalidMetadata(t *testing.T) {
+	writer := &captureWriter{}
+	p := New(writer, testClock(t))
+
+	raw := loadFixture(t, "ipv4_tcp")
+
+	// Set an unsupported validity flag.
+	raw[62] |= 0x80
 
 	p.HandleEvent(raw)
 
-	if len(writer.events) != 1 {
-		t.Fatalf("expected 1 written event, got %d", len(writer.events))
+	if len(writer.snapshot()) != 0 {
+		t.Fatal("Invalid metadata reached writer")
 	}
 
-	got := writer.events[0]
+	assertStats(t, p, Stats{
+		Events:      1,
+		ParseErrors: 1,
+	})
+}
 
-	metadataChecks := []struct {
-		name string
-		got  string
-		want string
-	}{
-		{"source IP", got.SourceIP, "192.168.1.10"},
-		{"destination IP", got.DestIP, "10.0.0.25"},
-		{"protocol", got.Protocol, "TCP"},
+func TestProcessorTimestampOverflow(t *testing.T) {
+	writer := &captureWriter{}
+	p := New(writer, testClock(t))
+
+	raw := loadFixture(t, "ipv4_tcp")
+
+	binary.LittleEndian.PutUint64(
+		raw[0:8],
+		math.MaxUint64,
+	)
+
+	p.HandleEvent(raw)
+
+	if len(writer.snapshot()) != 0 {
+		t.Fatal("Invalid timestamp reached writer")
 	}
 
-	for _, check := range metadataChecks {
-		if check.got != check.want {
-			t.Errorf("%s: got %q, want %q",
-				check.name, check.got, check.want)
-		}
+	assertStats(t, p, Stats{
+		Events:          1,
+		TimestampErrors: 1,
+	})
+}
+
+func TestProcessorWriterError(t *testing.T) {
+	writer := &captureWriter{
+		err: errors.New("simulated writer failure"),
 	}
 
-	if got.SourcePort != 54321 {
-		t.Errorf("source port = %d, want 54321", got.SourcePort)
+	p := New(writer, testClock(t))
+
+	p.HandleEvent(loadFixture(t, "ipv4_tcp"))
+
+	assertStats(t, p, Stats{
+		Events:      1,
+		WriteErrors: 1,
+	})
+}
+
+func TestProcessorDiscardWriter(t *testing.T) {
+	p := New(
+		NewDiscardWriter(),
+		testClock(t),
+	)
+
+	p.HandleEvent(loadFixture(t, "ipv4_tcp"))
+
+	assertStats(t, p, Stats{
+		Events: 1,
+	})
+}
+
+func TestProcessorMixedEvents(t *testing.T) {
+	writer := &captureWriter{}
+	p := New(writer, testClock(t))
+
+	p.HandleEvent(loadFixture(t, "ipv4_tcp"))
+	p.HandleEvent(make([]byte, 32))
+	p.HandleEvent(loadFixture(t, "arp"))
+
+	invalidTime := loadFixture(t, "ipv4_udp")
+
+	binary.LittleEndian.PutUint64(
+		invalidTime[0:8],
+		math.MaxUint64,
+	)
+
+	p.HandleEvent(invalidTime)
+
+	p.HandleEvent(loadFixture(t, "gre_ipv6_udp"))
+
+	if len(writer.snapshot()) != 3 {
+		t.Fatal("Expected three accepted events")
 	}
 
-	if got.DestPort != 443 {
-		t.Errorf("destination port = %d, want 443", got.DestPort)
+	assertStats(t, p, Stats{
+		Events:          5,
+		ParseErrors:     1,
+		TimestampErrors: 1,
+	})
+}
+
+func TestProcessorConcurrentEvents(t *testing.T) {
+	writer := &captureWriter{}
+	p := New(writer, testClock(t))
+
+	raw := loadFixture(t, "ipv4_tcp")
+
+	const (
+		workers         = 8
+		eventsPerWorker = 1000
+	)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < eventsPerWorker; j++ {
+				p.HandleEvent(raw)
+			}
+		}()
 	}
 
-	if got.PktLen != 1500 {
-		t.Errorf("packet length = %d, want 1500", got.PktLen)
+	wg.Wait()
+
+	want := workers * eventsPerWorker
+
+	if len(writer.snapshot()) != want {
+		t.Fatalf("Expected %d accepted events", want)
 	}
 
-	if got.Timestamp.IsZero() {
-		t.Error("timestamp should not be zero")
-	}
+	assertStats(t, p, Stats{
+		Events: uint64(want),
+	})
+}
 
-	if got.IfIndex != 4242 {
-		t.Errorf("interface index = %d, want 4242", got.IfIndex)
-	}
+func benchmarkProcessor(
+	b *testing.B,
+	name string,
+) {
+	b.Helper()
 
-	if got.VLANID != 100 {
-		t.Fatalf("VLANID = %d, want 100", got.VLANID)
-	}
+	raw := loadFixture(b, name)
 
-	if got.VLANTagCount != 1 {
-		t.Fatalf("VLANTagCount = %d, want 1", got.VLANTagCount)
+	p := New(
+		NewDiscardWriter(),
+		testClock(b),
+	)
+
+	b.ReportAllocs()
+	b.SetBytes(packet.EventSize)
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		p.HandleEvent(raw)
 	}
 }
 
-func TestParseRawEventQinQ(t *testing.T) {
-	raw := makeRawEvent()
+func BenchmarkProcessorIPv4TCP(b *testing.B) {
+	benchmarkProcessor(b, "ipv4_tcp")
+}
 
-	binary.LittleEndian.PutUint16(raw[28:30], 200)
-	raw[30] = 2
+func BenchmarkProcessorIPv4UDP(b *testing.B) {
+	benchmarkProcessor(b, "ipv4_udp")
+}
 
-	event, err := parseRawEvent(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+func BenchmarkProcessorARP(b *testing.B) {
+	benchmarkProcessor(b, "arp")
+}
 
-	if event.VLANID != 200 {
-		t.Errorf("VLAN ID = %d, want 200", event.VLANID)
-	}
+func BenchmarkProcessorIPv6(b *testing.B) {
+	benchmarkProcessor(b, "ipv6_tcp")
+}
 
-	if event.VLANTagCount != 2 {
-		t.Errorf("VLAN tag count = %d, want 2", event.VLANTagCount)
-	}
+func BenchmarkProcessorGREIPv6UDP(b *testing.B) {
+	benchmarkProcessor(b, "gre_ipv6_udp")
 }

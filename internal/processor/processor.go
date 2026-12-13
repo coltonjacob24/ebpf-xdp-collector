@@ -1,197 +1,106 @@
 package processor
 
 import (
-	"encoding/binary"
-	"fmt"
-	"net"
-	"strconv"
-	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/clock"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/influx"
-	"golang.org/x/sys/unix"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/packet"
 )
 
-const packetEventSize = 32
-
-// rawPacket mirrors packet_event in bpf/xdp_collector.h.
-type rawPacket struct {
-	Timestamp    uint64
-	SourceIP     uint32
-	DestIP       uint32
-	SourcePort   uint16
-	DestPort     uint16
-	Protocol     uint8
-	PktLen       uint16
-	IfIndex      uint32
-	VLANID       uint16
-	VLANTagCount uint8
-}
-
-type packetWriter interface {
-	Write(event influx.PacketEvent) error
-}
-
+// EventWriter abstracts the destination of processed
+// packet metadata.
+//
+// Implementations include the InfluxDB writer,
+// diagnostic discard writer, and test writers.
 type EventWriter interface {
 	Write(event influx.PacketEvent) error
 }
 
+// Processor converts binary kernel events into
+// normalized database-compatible packet metadata.
 type Processor struct {
-	//writer            packetWriter
-	writer            EventWriter
-	interfaceName     func(uint32) string
-	interfaceNames    sync.Map
-	events            atomic.Uint64
-	parseErrors       atomic.Uint64
-	writeErrors       atomic.Uint64
-	wallClockOffsetNS int64
-	hasClockOffset    bool
+	writer    EventWriter
+	converter clock.Converter
+
+	events          atomic.Uint64
+	parseErrors     atomic.Uint64
+	timestampErrors atomic.Uint64
+	writeErrors     atomic.Uint64
 }
+
+// Stats contains cumulative processor counters.
 type Stats struct {
-	Events      uint64
-	ParseErrors uint64
-	WriteErrors uint64
+	Events          uint64
+	ParseErrors     uint64
+	TimestampErrors uint64
+	WriteErrors     uint64
 }
 
-/*
-	func New(writer packetWriter) *Processor {
-		p := &Processor{writer: writer}
-
-		var ts unix.Timespec
-		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
-			monoNS := ts.Sec*int64(time.Second) + ts.Nsec
-			p.wallClockOffsetNS = time.Now().UnixNano() - monoNS
-			p.hasClockOffset = true
-		}
-
-		return p
+// New constructs a processor using an initialized
+// clock converter.
+//
+// Clock calibration must succeed before constructing
+// the production processor.
+func New(
+	writer EventWriter,
+	converter clock.Converter,
+) *Processor {
+	return &Processor{
+		writer:    writer,
+		converter: converter,
 	}
-*/
-func New(writer EventWriter) *Processor {
-	p := &Processor{writer: writer}
-
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err == nil {
-		monoNS := ts.Sec*int64(time.Second) + ts.Nsec
-		p.wallClockOffsetNS = time.Now().UnixNano() - monoNS
-		p.hasClockOffset = true
-	}
-
-	return p
 }
 
-// Optimized to reduce overhead -> reducing OS lookups without
-// changing packet contents
-func (p *Processor) resolveInterfaceName(index uint32) string {
-	if index == 0 {
-		return "unknown"
-	}
-
-	if cached, ok := p.interfaceNames.Load(index); ok {
-		return cached.(string)
-	}
-
-	iface, err := net.InterfaceByIndex(int(index))
-	if err != nil {
-		return fmt.Sprintf("ifindex-%d", index)
-	}
-
-	actual, _ := p.interfaceNames.LoadOrStore(index, iface.Name)
-	return actual.(string)
-}
-
-// HandleEvent intentionally avoids per-packet logging; use Stats for counters.
+// HandleEvent processes one ABI v3 ring-buffer record.
+//
+// Invalid events are rejected without reaching the
+// writer. Per-event logging is intentionally avoided.
 func (p *Processor) HandleEvent(raw []byte) {
 	p.events.Add(1)
-	event, err := parseRawEvent(raw)
+
+	event, err := packet.Decode(raw)
 	if err != nil {
 		p.parseErrors.Add(1)
 		return
 	}
 
-	var packetTime time.Time
+	timestamp, epochTime, err :=
+		p.converter.Convert(event.TimestampNS)
 
-	if p.hasClockOffset {
-		packetTime = time.Unix(
-			0,
-			int64(event.Timestamp)+p.wallClockOffsetNS,
-		).UTC()
-	} else {
-		packetTime = time.Now().UTC()
+	if err != nil {
+		p.timestampErrors.Add(1)
+		return
 	}
 
-	resolver := p.interfaceName
-	if resolver == nil {
-		resolver = p.resolveInterfaceName
+	metadata := packet.Normalize(event)
+
+	point := influx.PacketEvent{
+		Timestamp: timestamp,
+		EpochTime: epochTime,
+
+		SourceIP: metadata.SourceIP,
+		DestIP:   metadata.DestIP,
+		Protocol: metadata.Protocol,
+		VLANID:   metadata.FilterName,
+
+		TCPSourcePort: metadata.TCPSourcePort,
+		TCPDestPort:   metadata.TCPDestPort,
+		UDPSourcePort: metadata.UDPSourcePort,
+		UDPDestPort:   metadata.UDPDestPort,
 	}
 
-	interfaceName := resolver(event.IfIndex)
-
-	src_IP, dst_IP := "na", "na"
-
-	protocol := strconv.Itoa(int(event.Protocol))
-	tcp_src_port, tcp_dst_port := "na", "na"
-	udp_src_port, udp_dst_port := "na", "na"
-
-	if protocol == "6" || protocol == "17" {
-		if protocol == "6" {
-			tcp_src_port = strconv.Itoa(int(event.SourcePort))
-			tcp_dst_port = strconv.Itoa(int(event.DestPort))
-		} else {
-			udp_src_port = strconv.Itoa(int(event.SourcePort))
-			udp_dst_port = strconv.Itoa(int(event.DestPort))
-		}
-
-		src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
-
-	} else {
-		if protocol != "" {
-			src_IP, dst_IP = intToIP(event.SourceIP).String(), intToIP(event.DestIP).String()
-		}
-	}
-
-	packet := influx.PacketEvent{
-		Timestamp:     packetTime,
-		SourceIP:      src_IP,
-		DestIP:        dst_IP,
-		TCPSourcePort: tcp_src_port,
-		TCPDestPort:   tcp_dst_port,
-		UDPSourcePort: udp_src_port,
-		UDPDestPort:   udp_dst_port,
-		Protocol:      protocol,
-		VLANID:        strconv.Itoa(int(event.VLANID)),
-	}
-
-	if err := p.writer.Write(packet); err != nil {
+	if err := p.writer.Write(point); err != nil {
 		p.writeErrors.Add(1)
 	}
 }
 
+// Stats returns a snapshot of cumulative counters.
 func (p *Processor) Stats() Stats {
-	return Stats{Events: p.events.Load(), ParseErrors: p.parseErrors.Load(), WriteErrors: p.writeErrors.Load()}
-}
-
-func parseRawEvent(data []byte) (*rawPacket, error) {
-	if len(data) != packetEventSize {
-		return nil, fmt.Errorf("invalid event size: got %d, want %d", len(data), packetEventSize)
+	return Stats{
+		Events:          p.events.Load(),
+		ParseErrors:     p.parseErrors.Load(),
+		TimestampErrors: p.timestampErrors.Load(),
+		WriteErrors:     p.writeErrors.Load(),
 	}
-	return &rawPacket{
-		Timestamp:    binary.LittleEndian.Uint64(data[0:8]),
-		SourceIP:     binary.LittleEndian.Uint32(data[8:12]),
-		DestIP:       binary.LittleEndian.Uint32(data[12:16]),
-		SourcePort:   binary.LittleEndian.Uint16(data[16:18]),
-		DestPort:     binary.LittleEndian.Uint16(data[18:20]),
-		Protocol:     data[20],
-		PktLen:       binary.LittleEndian.Uint16(data[22:24]),
-		IfIndex:      binary.LittleEndian.Uint32(data[24:28]),
-		VLANID:       binary.LittleEndian.Uint16(data[28:30]),
-		VLANTagCount: data[30],
-	}, nil
-}
-
-func intToIP(ip uint32) net.IP {
-	result := make(net.IP, net.IPv4len)
-	binary.LittleEndian.PutUint32(result, ip)
-	return result
 }
