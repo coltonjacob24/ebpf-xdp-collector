@@ -2,6 +2,8 @@ package influx
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -294,4 +296,452 @@ func TestAsyncWriterSingleEvent(t *testing.T) {
 			expectedClient,
 		)
 	}
+}
+
+func TestAsyncWriterQueueCapacity(t *testing.T) {
+	const capacity = 4
+
+	w := &Writer{
+		queue: make(chan *influxdb3.Point, capacity),
+	}
+
+	for i := 0; i < capacity; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	if got := len(w.queue); got != capacity {
+		t.Fatalf(
+			"queue length: got %d, want %d",
+			got,
+			capacity,
+		)
+	}
+
+	// The next event must be rejected.
+	err := w.Write(testPacketEvent())
+
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf(
+			"expected ErrQueueFull, got %v",
+			err,
+		)
+	}
+
+	expected := WriterStats{
+		Queued:       capacity,
+		QueueDropped: 1,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+}
+
+func TestAsyncWriterQueueRecovery(t *testing.T) {
+	w := &Writer{
+		queue: make(chan *influxdb3.Point, 2),
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	if err := w.Write(testPacketEvent()); !errors.Is(
+		err,
+		ErrQueueFull,
+	) {
+		t.Fatalf("expected ErrQueueFull, got %v", err)
+	}
+
+	// Simulate the assembler consuming one event.
+	<-w.queue
+
+	// The newly available slot must accept another event.
+	if err := w.Write(testPacketEvent()); err != nil {
+		t.Fatalf("enqueue after queue recovery: %v", err)
+	}
+
+	expected := WriterStats{
+		Queued:       3,
+		QueueDropped: 1,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	if got := len(w.queue); got != 2 {
+		t.Errorf("queue length: got %d, want 2", got)
+	}
+}
+
+func TestAsyncWriterConcurrentProducers(t *testing.T) {
+	const (
+		producers         = 8
+		eventsPerProducer = 1000
+		totalEvents       = producers * eventsPerProducer
+	)
+
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 128
+	cfg.QueueSize = totalEvents
+	cfg.Workers = 1
+
+	client := &fakePointClient{}
+	w := newWriterWithClient(cfg, client)
+
+	var wg sync.WaitGroup
+
+	writeErrors := make(chan error, totalEvents)
+
+	for producer := 0; producer < producers; producer++ {
+		wg.Add(1)
+
+		go func(producerID int) {
+			defer wg.Done()
+
+			for i := 0; i < eventsPerProducer; i++ {
+				event := testPacketEvent()
+
+				// Assign a unique timestamp to every event.
+				offset := int64(
+					producerID*eventsPerProducer + i,
+				)
+
+				event.EpochTime += offset
+
+				event.Timestamp = time.Unix(
+					0,
+					event.EpochTime,
+				).UTC()
+
+				if err := w.Write(event); err != nil {
+					writeErrors <- err
+				}
+			}
+		}(producer)
+	}
+
+	wg.Wait()
+	close(writeErrors)
+
+	closeTestWriter(t, w)
+
+	for err := range writeErrors {
+		t.Errorf("concurrent enqueue failed: %v", err)
+	}
+
+	expected := WriterStats{
+		Queued:  totalEvents,
+		Written: totalEvents,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	stats := client.Stats()
+
+	if stats.Points != totalEvents {
+		t.Errorf(
+			"database points: got %d, want %d",
+			stats.Points,
+			totalEvents,
+		)
+	}
+
+	expectedBatches :=
+		(totalEvents + cfg.BatchSize - 1) / cfg.BatchSize
+
+	if stats.Batches != expectedBatches {
+		t.Errorf(
+			"database batches: got %d, want %d",
+			stats.Batches,
+			expectedBatches,
+		)
+	}
+
+	// Verify that no event was duplicated or omitted.
+	seen := make(map[int64]bool, totalEvents)
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+
+	for _, batch := range client.batches {
+		for _, point := range batch {
+			epoch := point.GetIntegerField("epoch_time")
+
+			if epoch == nil {
+				t.Error("point is missing epoch_time")
+				continue
+			}
+
+			if seen[*epoch] {
+				t.Errorf(
+					"duplicate event timestamp: %d",
+					*epoch,
+				)
+			}
+
+			seen[*epoch] = true
+		}
+	}
+
+	for i := 0; i < totalEvents; i++ {
+		expectedEpoch := testEpochTime + int64(i)
+
+		if !seen[expectedEpoch] {
+			t.Errorf(
+				"missing event timestamp: %d",
+				expectedEpoch,
+			)
+		}
+	}
+
+	t.Logf(
+		"Concurrent producers: %d, events: %d, batches: %d",
+		producers,
+		stats.Points,
+		stats.Batches,
+	)
+}
+
+func TestAsyncWriterPipelineSaturation(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 2
+	cfg.QueueSize = 4
+	cfg.Workers = 1
+
+	workerStarted := make(chan struct{})
+	releaseWorker := make(chan struct{})
+
+	var startedOnce sync.Once
+	var releaseOnce sync.Once
+
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseWorker)
+		})
+	}
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			startedOnce.Do(func() {
+				close(workerStarted)
+			})
+
+			select {
+			case <-releaseWorker:
+				return nil
+
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+
+	writerClosed := false
+
+	// Ensure cleanup even if an assertion fails.
+	defer func() {
+		release()
+
+		if !writerClosed {
+			closeTestWriter(t, w)
+		}
+	}()
+
+	// Submit the first batch.
+	for i := 0; i < cfg.BatchSize; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue initial event: %v", err)
+		}
+	}
+
+	// Confirm that the worker is blocked inside WritePoints.
+	select {
+	case <-workerStarted:
+
+	case <-time.After(2 * time.Second):
+		t.Fatal("database worker did not start")
+	}
+
+	// Total capacity includes:
+	// - event queue
+	// - assembler's current batch
+	// - completed batches in the pipeline
+	// - the worker's in-flight batch
+	totalCapacity :=
+		cfg.QueueSize +
+			cfg.BatchSize +
+			batchPipelineCapacity*cfg.BatchSize +
+			cfg.Workers*cfg.BatchSize
+
+	accepted := uint64(cfg.BatchSize)
+	rejected := uint64(0)
+
+	deadline := time.Now().Add(2 * time.Second)
+
+	// Fill all available buffering stages.
+	for accepted < uint64(totalCapacity) {
+		if time.Now().After(deadline) {
+			t.Fatalf(
+				"pipeline did not fill: accepted=%d want=%d",
+				accepted,
+				totalCapacity,
+			)
+		}
+
+		err := w.Write(testPacketEvent())
+
+		switch {
+		case err == nil:
+			accepted++
+
+		case errors.Is(err, ErrQueueFull):
+			rejected++
+
+			// Allow the assembler to move queued events.
+			runtime.Gosched()
+
+		default:
+			t.Fatalf("unexpected writer error: %v", err)
+		}
+	}
+
+	// Every buffering stage should now be saturated.
+	const overflowAttempts = 10
+
+	overflowDone := make(chan []error, 1)
+
+	go func() {
+		results := make([]error, overflowAttempts)
+
+		for i := range results {
+			results[i] = w.Write(testPacketEvent())
+		}
+
+		overflowDone <- results
+	}()
+
+	// Verify that writes return while the database
+	// worker remains blocked.
+	select {
+	case results := <-overflowDone:
+		for i, err := range results {
+			if !errors.Is(err, ErrQueueFull) {
+				t.Fatalf(
+					"overflow attempt %d: got %v, want ErrQueueFull",
+					i,
+					err,
+				)
+			}
+
+			rejected++
+		}
+
+	case <-time.After(time.Second):
+		t.Fatal("writer blocked while queue was saturated")
+	}
+
+	saturatedStats := w.Stats()
+
+	if saturatedStats.Queued != accepted {
+		t.Errorf(
+			"queued: got %d, want %d",
+			saturatedStats.Queued,
+			accepted,
+		)
+	}
+
+	if saturatedStats.QueueDropped != rejected {
+		t.Errorf(
+			"queue dropped: got %d, want %d",
+			saturatedStats.QueueDropped,
+			rejected,
+		)
+	}
+
+	if saturatedStats.Written != 0 {
+		t.Errorf(
+			"unexpected completed writes: %d",
+			saturatedStats.Written,
+		)
+	}
+
+	t.Logf(
+		"Saturated: accepted=%d rejected=%d queue_depth=%d pipeline_depth=%d",
+		accepted,
+		rejected,
+		len(w.queue),
+		len(w.batchPipeline),
+	)
+
+	// Restore simulated database availability.
+	release()
+
+	// All accepted events must now drain.
+	closeTestWriter(t, w)
+	writerClosed = true
+
+	expected := WriterStats{
+		Queued:       accepted,
+		QueueDropped: rejected,
+		Written:      accepted,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"final writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	stats := client.Stats()
+
+	if uint64(stats.Points) != accepted {
+		t.Errorf(
+			"database points: got %d, want %d",
+			stats.Points,
+			accepted,
+		)
+	}
+
+	if stats.CloseCalls != 1 {
+		t.Errorf(
+			"client close calls: got %d, want 1",
+			stats.CloseCalls,
+		)
+	}
+
+	t.Logf(
+		"Recovered: accepted=%d written=%d rejected=%d",
+		accepted,
+		w.Stats().Written,
+		rejected,
+	)
 }
