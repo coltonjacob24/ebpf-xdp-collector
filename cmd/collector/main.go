@@ -141,6 +141,9 @@ collection:
 		"\n\n---SHUTDOWN---\n"+
 			"xdp_seen=%d\n"+
 			"xdp_parsed=%d\n"+
+			"xdp_parse_failed=%d\n"+
+			"sampling_skipped=%d\n"+
+			"sample_counter=%d\n"+
 			"ringbuf_reserve_failed=%d\n"+
 			"events_submitted=%d\n"+
 			"events_received=%d\n"+
@@ -154,6 +157,9 @@ collection:
 			"influx_write_errors=%d\n",
 		finalXDPStats.PacketsSeen,
 		finalXDPStats.PacketsParsed,
+		finalXDPStats.ParseFailed,
+		finalXDPStats.SamplingSkipped,
+		finalXDPStats.SampleCounter,
 		finalXDPStats.RingbufReserveFailed,
 		finalXDPStats.EventsSubmitted,
 		processorStats.Events,
@@ -228,6 +234,9 @@ func reportStats(
 		"%s:\n"+
 			"xdp_seen=%d\n"+
 			"xdp_parsed=%d\n"+
+			"xdp_parse_failed=%d\n"+
+			"sampling_skipped=%d\n"+
+			"sample_counter=%d\n"+
 			"ringbuf_reserve_failed=%d\n"+
 			"events_submitted=%d\n"+
 			"events_received=%d\n"+
@@ -242,6 +251,9 @@ func reportStats(
 		label,
 		xdpStats.PacketsSeen,
 		xdpStats.PacketsParsed,
+		xdpStats.ParseFailed,
+		xdpStats.SamplingSkipped,
+		xdpStats.SampleCounter,
 		xdpStats.RingbufReserveFailed,
 		xdpStats.EventsSubmitted,
 		processorStats.Events,

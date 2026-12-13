@@ -28,9 +28,7 @@ build:
 test-c: $(C_TEST_BIN)
 	./$(C_TEST_BIN)
 
-$(C_TEST_BIN): bpf/tests/packet_parser_test.c bpf/packet_parser.h bpf/xdp_collector.h
-	mkdir -p bin
-	$(CLANG) $(HOST_CFLAGS) -Ibpf $< -o $@
+$(C_TEST_BIN): bpf/tests/packet_parser_test.c bpf/tests/packet_fixtures.h bpf/packet_parser.h bpf/xdp_collector.h
 
 # Generate a binary packet_event using the actual C struct
 generate-event: $(EVENT_GENERATOR)

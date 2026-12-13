@@ -29,6 +29,8 @@ type XDPStats struct {
 	RingbufReserveFailed uint64
 	EventsSubmitted      uint64
 	ParseFailed          uint64
+	SamplingSkipped      uint64
+	SampleCounter        uint64
 }
 
 func NewLoader(interfaces []string) (*Loader, error) {
@@ -145,7 +147,9 @@ func (l *Loader) Stats() (XDPStats, error) {
 
 	possibleCPUs, err := ebpf.PossibleCPU()
 	if err != nil {
-		return result, fmt.Errorf("get possible CPU count: %w", err)
+		return result, fmt.Errorf(
+			"get possible CPU count: %w", err,
+		)
 	}
 
 	values := make([]xdpXdpStats, possibleCPUs)
@@ -153,7 +157,9 @@ func (l *Loader) Stats() (XDPStats, error) {
 	key := uint32(0)
 
 	if err := l.objs.Stats.Lookup(&key, &values); err != nil {
-		return result, fmt.Errorf("read XDP stats map: %w", err)
+		return result, fmt.Errorf(
+			"read XDP stats map: %w", err,
+		)
 	}
 
 	for _, value := range values {
@@ -162,6 +168,8 @@ func (l *Loader) Stats() (XDPStats, error) {
 		result.RingbufReserveFailed += value.RingbufReserveFailed
 		result.EventsSubmitted += value.EventsSubmitted
 		result.ParseFailed += value.ParseFailed
+		result.SamplingSkipped += value.SamplingSkipped
+		result.SampleCounter += value.SampleCounter
 	}
 
 	return result, nil
