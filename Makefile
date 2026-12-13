@@ -53,7 +53,7 @@ clean:
 	rm -f $(C_TEST_BIN)
 	rm -f $(EVENT_GENERATOR)
 	rm -f $(EVENT_FIXTURE)
-	rm -f internal/ebpf/bpf_*.go internal/ebpf/*.o
+	rm -f internal/ebpf/xdp_bpf*.go internal/ebpf/xdp_bpf*.o
 	rm -f bin/packet_parser_test_sanitized
 	rm -f bin/kernel_parser_test
 	rm -f bin/abi_fixture_generator
