@@ -17,10 +17,6 @@ import (
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/processor"
 )
 
-const (
-	discardInfluxWrites = true // Change to false when writing to influxdb
-)
-
 func main() {
 	if err := run(); err != nil {
 		log.Printf("collector stopped: %v", err)
@@ -33,6 +29,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	log.Printf(
+		"collector mode: %s",
+		cfg.Collector.Mode,
+	)
 
 	converter, err := clock.Calibrate(
 		clock.DefaultCalibrationSamples,
@@ -63,22 +64,51 @@ func run() error {
 	var eventWriter processor.EventWriter
 	var influxWriter *influx.Writer
 
-	if discardInfluxWrites {
-		log.Println("DIAGNOSTIC MODE: InfluxDB writes disabled")
+	switch cfg.Collector.Mode {
+	case config.ModeDiscard:
+		log.Println(
+			"DIAGNOSTIC MODE: InfluxDB writes disabled",
+		)
+
 		eventWriter = processor.NewDiscardWriter()
-	} else {
+
+	case config.ModeInflux:
+		log.Println(
+			"INFLUX MODE: InfluxDB writes enabled",
+		)
+
 		influxWriter, err = influx.NewWriter(cfg.Influx)
+
 		if err != nil {
 			if closeErr := loader.Close(); closeErr != nil {
 				return errors.Join(
-					fmt.Errorf("create InfluxDB writer: %w", err),
-					fmt.Errorf("close eBPF loader: %w", closeErr),
+					fmt.Errorf(
+						"create InfluxDB writer: %w",
+						err,
+					),
+					fmt.Errorf(
+						"close eBPF loader: %w",
+						closeErr,
+					),
 				)
 			}
-			return fmt.Errorf("create InfluxDB writer: %w", err)
+
+			return fmt.Errorf(
+				"create InfluxDB writer: %w",
+				err,
+			)
 		}
 
 		eventWriter = influxWriter
+
+	default:
+		return errors.Join(
+			fmt.Errorf(
+				"unsupported collector mode: %q",
+				cfg.Collector.Mode,
+			),
+			loader.Close(),
+		)
 	}
 
 	proc := processor.New(eventWriter, converter)

@@ -1,15 +1,28 @@
-interfaces: 
-  - # Interface 1
-  - # Interface 2
+collector:
+  # discard: process metadata without database writes
+  # influx: process and persist metadata to InfluxDB
+  mode: discard
+
+interfaces:
+  - "" # Replace with first network interface
+  # - "" # Optional additional interface
+
 log_level: info
+
+# Required only when collector.mode is influx.
 influx:
   url: ""
-  token: ""
+  token: "" # Prefer the INFLUX_TOKEN environment variable
   org: ""
-  bucket: # Replace with database name
+  bucket: ""
+
   batch_size: 5000
-  # Bounded in-memory queue; overflow is counted as metadata loss.
+
+  # Bounded in-memory queue.
+  # Overflow is counted as metadata loss.
   queue_size: 100000
+
   flush_interval: 1s
-  # Configuring multiple workers can help adapt to different environments
+
+  # Number of concurrent database workers.
   workers: 2
