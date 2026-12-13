@@ -16,7 +16,7 @@ type InfluxConfig struct {
 	BatchSize     int           `yaml:"batch_size"`
 	QueueSize     int           `yaml:"queue_size"`
 	FlushInterval time.Duration `yaml:"flush_interval"`
-	Workers       int           `yaml:workers`
+	Workers       int           `yaml:"workers"`
 }
 type Config struct {
 	Interfaces []string     `yaml:"interfaces"`
