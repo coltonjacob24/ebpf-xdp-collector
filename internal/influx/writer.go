@@ -77,6 +77,10 @@ type Writer struct {
 	done          chan struct{}
 	workerWG      sync.WaitGroup
 
+	// closeErr is assigned by the lifecycle goroutine
+	// before done is closed.
+	closeErr error
+
 	queued, queueDropped, written, writeDropped, writeErrors atomic.Uint64
 }
 
@@ -206,11 +210,16 @@ func newWriterWithClientTimeout(
 	// Start the batch assembler.
 	go w.runAssembler()
 
-	// Signal completion after all asynchronous
-	// processing has finished.
+	// Complete shutdown after the assembler and all
+	// database workers have finished processing.
 	go func() {
 		<-w.assemblerDone
 		w.workerWG.Wait()
+
+		// Only this goroutine closes the database client.
+		w.closeErr = w.client.Close()
+
+		// Publish the final shutdown result.
 		close(w.done)
 	}()
 
@@ -366,6 +375,14 @@ func (w *Writer) Stats() WriterStats {
 	}
 }
 
+// Close stops accepting new events and waits for all
+// accepted events to finish processing.
+//
+// Multiple callers may safely call Close concurrently.
+//
+// If the caller's context expires, shutdown continues
+// asynchronously while the process remains running.
+// A subsequent caller may wait for completion again.
 func (w *Writer) Close(ctx context.Context) error {
 	w.mu.Lock()
 
@@ -376,14 +393,23 @@ func (w *Writer) Close(ctx context.Context) error {
 
 	w.mu.Unlock()
 
+	// Prefer the completed shutdown result when
+	// shutdown has already finished.
 	select {
 	case <-w.done:
+		return w.closeErr
+	default:
+	}
+
+	// Wait for shutdown or the caller's deadline.
+	select {
+	case <-w.done:
+		return w.closeErr
+
 	case <-ctx.Done():
 		return fmt.Errorf(
 			"wait for InfluxDB writer shutdown: %w",
 			ctx.Err(),
 		)
 	}
-
-	return w.client.Close()
 }
