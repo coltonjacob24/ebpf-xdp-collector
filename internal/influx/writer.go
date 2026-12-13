@@ -15,6 +15,7 @@ import (
 
 const (
 	batchPipelineCapacity = 4
+	defaultWriteTimeout   = 10 * time.Second
 )
 
 var (
@@ -63,10 +64,11 @@ type Writer struct {
 	queue         chan *influxdb3.Point
 	batchPipeline chan []*influxdb3.Point
 
-	option    influxdb3.WriteOption
-	batchSize int
-	interval  time.Duration
-	workers   int
+	option       influxdb3.WriteOption
+	batchSize    int
+	interval     time.Duration
+	workers      int
+	writeTimeout time.Duration
 
 	mu     sync.Mutex
 	closed bool
@@ -157,48 +159,24 @@ func newWriterWithClient(
 	cfg config.InfluxConfig,
 	client pointClient,
 ) *Writer {
-	w := &Writer{
-		client: client,
+	return newWriterWithClientTimeout(
+		cfg,
+		client,
+		defaultWriteTimeout,
+	)
+}
 
-		queue: make(
-			chan *influxdb3.Point,
-			cfg.QueueSize,
-		),
-
-		batchPipeline: make(
-			chan []*influxdb3.Point,
-			batchPipelineCapacity,
-		),
-
-		option: influxdb3.WithPrecision(
-			influxdb3.Nanosecond,
-		),
-
-		batchSize: cfg.BatchSize,
-		interval:  cfg.FlushInterval,
-		workers:   cfg.Workers,
-
-		assemblerDone: make(chan struct{}),
-		done:          make(chan struct{}),
+func newWriterWithClientTimeout(
+	cfg config.InfluxConfig,
+	client pointClient,
+	writeTimeout time.Duration,
+) *Writer {
+	return &Writer{
+		batchSize:    cfg.BatchSize,
+		interval:     cfg.FlushInterval,
+		workers:      cfg.Workers,
+		writeTimeout: writeTimeout,
 	}
-
-	// Start the database workers.
-	for i := 0; i < w.workers; i++ {
-		w.workerWG.Add(1)
-		go w.runWorker()
-	}
-
-	// Start the independent batch assembler.
-	go w.runAssembler()
-
-	// Signal complete shutdown after both stages finish.
-	go func() {
-		<-w.assemblerDone
-		w.workerWG.Wait()
-		close(w.done)
-	}()
-
-	return w
 }
 
 func newPacketPoint(event PacketEvent) *influxdb3.Point {
@@ -307,7 +285,7 @@ func (w *Writer) writeBatch(batch []*influxdb3.Point) {
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
-		10*time.Second,
+		w.writeTimeout,
 	)
 
 	err := w.client.WritePoints(ctx, batch, w.option)

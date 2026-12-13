@@ -1212,3 +1212,329 @@ func (d *delayedPointClient) WritePoints(
 func (d *delayedPointClient) Close() error {
 	return d.client.Close()
 }
+
+func TestAsyncWriterDatabaseFailure(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 4
+
+	databaseErr := errors.New(
+		"simulated database unavailable",
+	)
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			return databaseErr
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+
+	const totalEvents = 10
+
+	for i := 0; i < totalEvents; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			closeTestWriter(t, w)
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	closeTestWriter(t, w)
+
+	expected := WriterStats{
+		Queued:       totalEvents,
+		Written:      0,
+		WriteDropped: totalEvents,
+		WriteErrors:  3,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	expectedClient := fakeClientStats{
+		Batches:    3,
+		Points:     totalEvents,
+		CloseCalls: 1,
+	}
+
+	if got := client.Stats(); got != expectedClient {
+		t.Errorf(
+			"client stats: got %+v, want %+v",
+			got,
+			expectedClient,
+		)
+	}
+
+	t.Logf(
+		"Database failure: queued=%d written=%d dropped=%d failed_batches=%d",
+		w.Stats().Queued,
+		w.Stats().Written,
+		w.Stats().WriteDropped,
+		w.Stats().WriteErrors,
+	)
+}
+
+func TestAsyncWriterDatabaseRecovery(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 4
+	cfg.Workers = 1
+
+	calls := 0
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			calls++
+
+			if calls == 2 {
+				return errors.New(
+					"simulated temporary database failure",
+				)
+			}
+
+			return nil
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+
+	const totalEvents = 12
+
+	for i := 0; i < totalEvents; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			closeTestWriter(t, w)
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	closeTestWriter(t, w)
+
+	expected := WriterStats{
+		Queued:       totalEvents,
+		Written:      8,
+		WriteDropped: 4,
+		WriteErrors:  1,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	if calls != 3 {
+		t.Errorf(
+			"database calls: got %d, want 3",
+			calls,
+		)
+	}
+
+	stats := w.Stats()
+
+	if stats.Queued != stats.Written+stats.WriteDropped {
+		t.Errorf("writer counters do not reconcile")
+	}
+
+	t.Logf(
+		"Database recovery: queued=%d written=%d dropped=%d failed_batches=%d",
+		stats.Queued,
+		stats.Written,
+		stats.WriteDropped,
+		stats.WriteErrors,
+	)
+}
+
+func TestAsyncWriterDatabaseTimeout(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 2
+
+	const writeTimeout = 25 * time.Millisecond
+
+	observedErrors := make(chan error, 1)
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			<-ctx.Done()
+
+			err := ctx.Err()
+			observedErrors <- err
+
+			return err
+		},
+	}
+
+	w := newWriterWithClientTimeout(
+		cfg,
+		client,
+		writeTimeout,
+	)
+
+	started := time.Now()
+
+	for i := 0; i < cfg.BatchSize; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			closeTestWriter(t, w)
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	select {
+	case err := <-observedErrors:
+		if !errors.Is(
+			err,
+			context.DeadlineExceeded,
+		) {
+			t.Errorf(
+				"expected deadline exceeded, got %v",
+				err,
+			)
+		}
+
+	case <-time.After(2 * time.Second):
+		closeTestWriter(t, w)
+		t.Fatal("database request did not time out")
+	}
+
+	elapsed := time.Since(started)
+
+	closeTestWriter(t, w)
+
+	expected := WriterStats{
+		Queued:       2,
+		WriteDropped: 2,
+		WriteErrors:  1,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	t.Logf(
+		"Database timeout: configured=%s observed=%s",
+		writeTimeout,
+		elapsed,
+	)
+}
+
+func TestAsyncWriterEmptyBatch(t *testing.T) {
+	client := &fakePointClient{}
+
+	w := &Writer{
+		client:       client,
+		writeTimeout: defaultWriteTimeout,
+	}
+
+	w.writeBatch(nil)
+
+	w.writeBatch(
+		[]*influxdb3.Point{},
+	)
+
+	if got := client.Stats(); got != (fakeClientStats{}) {
+		t.Errorf(
+			"unexpected database calls: %+v",
+			got,
+		)
+	}
+
+	if got := w.Stats(); got != (WriterStats{}) {
+		t.Errorf(
+			"unexpected writer counters: %+v",
+			got,
+		)
+	}
+
+	t.Log("Empty batches correctly ignored")
+}
+
+func TestAsyncWriterConcurrentFailures(t *testing.T) {
+	const (
+		totalEvents = 1000
+		batchSize   = 25
+		workers     = 4
+	)
+
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = batchSize
+	cfg.QueueSize = totalEvents
+	cfg.Workers = workers
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			return errors.New(
+				"simulated concurrent database failure",
+			)
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+
+	for i := 0; i < totalEvents; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			closeTestWriter(t, w)
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	closeTestWriter(t, w)
+
+	expected := WriterStats{
+		Queued:       totalEvents,
+		WriteDropped: totalEvents,
+		WriteErrors:  totalEvents / batchSize,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	expectedClient := fakeClientStats{
+		Batches:    totalEvents / batchSize,
+		Points:     totalEvents,
+		CloseCalls: 1,
+	}
+
+	if got := client.Stats(); got != expectedClient {
+		t.Errorf(
+			"client stats: got %+v, want %+v",
+			got,
+			expectedClient,
+		)
+	}
+
+	t.Logf(
+		"Concurrent failures: workers=%d failed_batches=%d failed_points=%d",
+		workers,
+		w.Stats().WriteErrors,
+		w.Stats().WriteDropped,
+	)
+}
