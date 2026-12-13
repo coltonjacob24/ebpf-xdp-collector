@@ -52,6 +52,7 @@ clean:
 	rm -f internal/ebpf/bpf_*.go internal/ebpf/*.o
 	rm -f bin/packet_parser_test_sanitized
 	rm -f bin/kernel_parser_test
+	rm -f bin/abi_fixture_generator
 
 .PHONY: test-c-sanitize
 
@@ -81,3 +82,16 @@ build-test-kernel: bpf
 
 test-kernel: build-test-kernel
 	sudo ./bin/kernel_parser_test
+
+ABI_FIXTURE_GENERATOR := bin/abi_fixture_generator
+ABI_FIXTURE_DIR := internal/packet/testdata
+
+.PHONY: generate-abi-fixtures
+
+generate-abi-fixtures: $(ABI_FIXTURE_GENERATOR)
+	mkdir -p $(ABI_FIXTURE_DIR)
+	./$(ABI_FIXTURE_GENERATOR) $(ABI_FIXTURE_DIR)
+
+$(ABI_FIXTURE_GENERATOR): bpf/tests/abi_fixture_generator.c bpf/xdp_collector.h
+	mkdir -p bin
+	$(CLANG) $(HOST_CFLAGS) -Ibpf $< -o $@
