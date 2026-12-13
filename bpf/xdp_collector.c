@@ -4,7 +4,7 @@
 #include "xdp_collector.h"
 #include "packet_parser.h"
 
-#define SAMPLE_RATE 16
+#define SAMPLE_RATE 1
 
 struct xdp_stats {
     __u64 packets_seen;
