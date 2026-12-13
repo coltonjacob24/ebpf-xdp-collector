@@ -43,8 +43,23 @@ type WriterStats struct {
 	Queued, QueueDropped, Written, WriteDropped, WriteErrors uint64
 }
 
+// pointClient abstracts the database operations required
+// by the asynchronous writer after initialization.
+type pointClient interface {
+	WritePoints(
+		ctx context.Context,
+		points []*influxdb3.Point,
+		options ...influxdb3.WriteOption,
+	) error
+
+	Close() error
+}
+
+// Verify that the production client satisfies the interface.
+var _ pointClient = (*influxdb3.Client)(nil)
+
 type Writer struct {
-	client        *influxdb3.Client
+	client        pointClient
 	queue         chan *influxdb3.Point
 	batchPipeline chan []*influxdb3.Point
 
@@ -64,6 +79,56 @@ type Writer struct {
 }
 
 func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
+	cfg = normalizeWriterConfig(cfg)
+
+	client, err := influxdb3.New(influxdb3.ClientConfig{
+		Host:     cfg.URL,
+		Token:    cfg.Token,
+		Database: cfg.Bucket,
+	})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"create InfluxDB client: %w",
+			err,
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	iterator, err := client.Query(ctx, "SELECT 1")
+	if err != nil {
+		_ = client.Close()
+
+		return nil, fmt.Errorf(
+			"test InfluxDB connection: %w",
+			err,
+		)
+	}
+
+	for iterator.Next() {
+	}
+
+	if err := iterator.Err(); err != nil {
+		_ = client.Close()
+
+		return nil, fmt.Errorf(
+			"read InfluxDB health check: %w",
+			err,
+		)
+	}
+
+	return newWriterWithClient(cfg, client), nil
+}
+
+// normalizeWriterConfig applies the writer's existing
+// default configuration values.
+func normalizeWriterConfig(
+	cfg config.InfluxConfig,
+) config.InfluxConfig {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 5000
 	}
@@ -80,38 +145,35 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 		cfg.Workers = 1
 	}
 
-	client, err := influxdb3.New(influxdb3.ClientConfig{
-		Host:     cfg.URL,
-		Token:    cfg.Token,
-		Database: cfg.Bucket,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create InfluxDB client: %w", err)
-	}
+	return cfg
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	iterator, err := client.Query(ctx, "SELECT 1")
-	if err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("test InfluxDB connection: %w", err)
-	}
-
-	for iterator.Next() {
-	}
-
-	if err := iterator.Err(); err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("read InfluxDB health check: %w", err)
-	}
-
+// newWriterWithClient initializes the asynchronous writer
+// using an already initialized database transport.
+//
+// The caller must provide a non-nil client and a valid,
+// normalized writer configuration.
+func newWriterWithClient(
+	cfg config.InfluxConfig,
+	client pointClient,
+) *Writer {
 	w := &Writer{
-		client:        client,
-		queue:         make(chan *influxdb3.Point, cfg.QueueSize),
-		batchPipeline: make(chan []*influxdb3.Point, batchPipelineCapacity),
+		client: client,
 
-		option:    influxdb3.WithPrecision(influxdb3.Nanosecond),
+		queue: make(
+			chan *influxdb3.Point,
+			cfg.QueueSize,
+		),
+
+		batchPipeline: make(
+			chan []*influxdb3.Point,
+			batchPipelineCapacity,
+		),
+
+		option: influxdb3.WithPrecision(
+			influxdb3.Nanosecond,
+		),
+
 		batchSize: cfg.BatchSize,
 		interval:  cfg.FlushInterval,
 		workers:   cfg.Workers,
@@ -136,7 +198,7 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 		close(w.done)
 	}()
 
-	return w, nil
+	return w
 }
 
 func newPacketPoint(event PacketEvent) *influxdb3.Point {
