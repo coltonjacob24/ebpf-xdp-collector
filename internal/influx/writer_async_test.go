@@ -745,3 +745,470 @@ func TestAsyncWriterPipelineSaturation(t *testing.T) {
 		rejected,
 	)
 }
+
+func TestAsyncWriterFullBatchDispatch(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 4
+	cfg.FlushInterval = time.Hour
+
+	batchReceived := make(chan int, 8)
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			batchReceived <- len(points)
+			return nil
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+	defer closeTestWriter(t, w)
+
+	for i := 0; i < cfg.BatchSize; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	select {
+	case size := <-batchReceived:
+		if size != cfg.BatchSize {
+			t.Errorf(
+				"batch size: got %d, want %d",
+				size,
+				cfg.BatchSize,
+			)
+		}
+
+	case <-time.After(2 * time.Second):
+		t.Fatal("full batch was not dispatched")
+	}
+
+	t.Logf(
+		"Full batch dispatched without shutdown: points=%d",
+		cfg.BatchSize,
+	)
+}
+
+func TestAsyncWriterIntervalFlush(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 16
+	cfg.FlushInterval = 20 * time.Millisecond
+
+	batchReceived := make(chan int, 8)
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			batchReceived <- len(points)
+			return nil
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+	defer closeTestWriter(t, w)
+
+	const events = 3
+
+	started := time.Now()
+
+	for i := 0; i < events; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	select {
+	case size := <-batchReceived:
+		if size != events {
+			t.Errorf(
+				"partial batch size: got %d, want %d",
+				size,
+				events,
+			)
+		}
+
+	case <-time.After(2 * time.Second):
+		t.Fatal("partial batch was not flushed")
+	}
+
+	t.Logf(
+		"Interval flush: points=%d interval=%s elapsed=%s",
+		events,
+		cfg.FlushInterval,
+		time.Since(started),
+	)
+}
+
+func TestAsyncWriterEmptyInterval(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.FlushInterval = 10 * time.Millisecond
+
+	client := &fakePointClient{}
+	w := newWriterWithClient(cfg, client)
+
+	// Allow several configured flush intervals to elapse.
+	time.Sleep(5 * cfg.FlushInterval)
+
+	closeTestWriter(t, w)
+
+	expected := fakeClientStats{
+		CloseCalls: 1,
+	}
+
+	if got := client.Stats(); got != expected {
+		t.Errorf(
+			"client stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	if got := w.Stats(); got != (WriterStats{}) {
+		t.Errorf(
+			"unexpected writer counters: %+v",
+			got,
+		)
+	}
+
+	t.Log("No empty database batches submitted")
+}
+
+func TestAsyncWriterMultipleWorkers(t *testing.T) {
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = 4
+	cfg.QueueSize = 32
+	cfg.Workers = 3
+
+	started := make(chan int, cfg.Workers)
+	releaseWorkers := make(chan struct{})
+
+	var releaseOnce sync.Once
+
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseWorkers)
+		})
+	}
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			select {
+			case started <- len(points):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+
+			select {
+			case <-releaseWorkers:
+				return nil
+
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	w := newWriterWithClient(cfg, client)
+
+	writerClosed := false
+
+	defer func() {
+		release()
+
+		if !writerClosed {
+			closeTestWriter(t, w)
+		}
+	}()
+
+	totalEvents := cfg.BatchSize * cfg.Workers
+
+	for i := 0; i < totalEvents; i++ {
+		if err := w.Write(testPacketEvent()); err != nil {
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+
+	for i := 0; i < cfg.Workers; i++ {
+		select {
+		case size := <-started:
+			if size != cfg.BatchSize {
+				t.Errorf(
+					"batch size: got %d, want %d",
+					size,
+					cfg.BatchSize,
+				)
+			}
+
+		case <-deadline.C:
+			t.Fatalf(
+				"only %d of %d workers started",
+				i,
+				cfg.Workers,
+			)
+		}
+	}
+
+	// Every worker has entered WritePoints, but none
+	// should have completed its database call.
+	if got := w.Stats().Written; got != 0 {
+		t.Errorf(
+			"unexpected completed writes: %d",
+			got,
+		)
+	}
+
+	t.Logf(
+		"Confirmed simultaneous database workers: %d",
+		cfg.Workers,
+	)
+
+	release()
+
+	closeTestWriter(t, w)
+	writerClosed = true
+
+	expected := WriterStats{
+		Queued:  uint64(totalEvents),
+		Written: uint64(totalEvents),
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	expectedClient := fakeClientStats{
+		Batches:    cfg.Workers,
+		Points:     totalEvents,
+		CloseCalls: 1,
+	}
+
+	if got := client.Stats(); got != expectedClient {
+		t.Errorf(
+			"client stats: got %+v, want %+v",
+			got,
+			expectedClient,
+		)
+	}
+}
+
+func TestAsyncWriterBatchIntegrity(t *testing.T) {
+	const (
+		totalEvents = 1003
+		batchSize   = 32
+		workers     = 4
+	)
+
+	cfg := testWriterConfig()
+
+	cfg.BatchSize = batchSize
+	cfg.QueueSize = totalEvents
+	cfg.Workers = workers
+
+	client := &fakePointClient{
+		writeFunc: func(
+			ctx context.Context,
+			points []*influxdb3.Point,
+		) error {
+			select {
+			case <-time.After(100 * time.Microsecond):
+				return nil
+
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	// This transport wrapper observes the original
+	// batch before the fake client copies its slice.
+	transport := &delayedPointClient{
+		client: client,
+		delay:  100 * time.Microsecond,
+	}
+
+	w := newWriterWithClient(cfg, transport)
+
+	for i := 0; i < totalEvents; i++ {
+		event := testPacketEvent()
+
+		event.EpochTime += int64(i)
+
+		event.Timestamp = time.Unix(
+			0,
+			event.EpochTime,
+		).UTC()
+
+		if err := w.Write(event); err != nil {
+			closeTestWriter(t, w)
+			t.Fatalf("enqueue event %d: %v", i, err)
+		}
+	}
+
+	closeTestWriter(t, w)
+
+	expected := WriterStats{
+		Queued:  totalEvents,
+		Written: totalEvents,
+	}
+
+	if got := w.Stats(); got != expected {
+		t.Errorf(
+			"writer stats: got %+v, want %+v",
+			got,
+			expected,
+		)
+	}
+
+	stats := client.Stats()
+
+	expectedBatches :=
+		(totalEvents + batchSize - 1) / batchSize
+
+	if stats.Batches != expectedBatches {
+		t.Errorf(
+			"batches: got %d, want %d",
+			stats.Batches,
+			expectedBatches,
+		)
+	}
+
+	if stats.Points != totalEvents {
+		t.Errorf(
+			"points: got %d, want %d",
+			stats.Points,
+			totalEvents,
+		)
+	}
+
+	seen := make(map[int64]bool, totalEvents)
+
+	fullBatches := 0
+	partialBatches := 0
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+
+	for _, batch := range client.batches {
+		switch len(batch) {
+		case batchSize:
+			fullBatches++
+
+		case totalEvents % batchSize:
+			partialBatches++
+
+		default:
+			t.Errorf(
+				"unexpected batch size: %d",
+				len(batch),
+			)
+		}
+
+		for _, point := range batch {
+			if point == nil {
+				t.Error("nil point in batch")
+				continue
+			}
+
+			epoch := point.GetIntegerField("epoch_time")
+
+			if epoch == nil {
+				t.Error("missing epoch_time")
+				continue
+			}
+
+			if seen[*epoch] {
+				t.Errorf(
+					"duplicate event: %d",
+					*epoch,
+				)
+			}
+
+			seen[*epoch] = true
+		}
+	}
+
+	for i := 0; i < totalEvents; i++ {
+		epoch := testEpochTime + int64(i)
+
+		if !seen[epoch] {
+			t.Errorf("missing event: %d", epoch)
+		}
+	}
+
+	if fullBatches != totalEvents/batchSize {
+		t.Errorf(
+			"full batches: got %d, want %d",
+			fullBatches,
+			totalEvents/batchSize,
+		)
+	}
+
+	if partialBatches != 1 {
+		t.Errorf(
+			"partial batches: got %d, want 1",
+			partialBatches,
+		)
+	}
+
+	t.Logf(
+		"Batch integrity: workers=%d events=%d full_batches=%d partial_batches=%d",
+		workers,
+		stats.Points,
+		fullBatches,
+		partialBatches,
+	)
+}
+
+// delayedPointClient delays consumption of the original
+// batch slice to exercise batch ownership across workers.
+type delayedPointClient struct {
+	client pointClient
+	delay  time.Duration
+}
+
+var _ pointClient = (*delayedPointClient)(nil)
+
+func (d *delayedPointClient) WritePoints(
+	ctx context.Context,
+	points []*influxdb3.Point,
+	options ...influxdb3.WriteOption,
+) error {
+	timer := time.NewTimer(d.delay)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	return d.client.WritePoints(
+		ctx,
+		points,
+		options...,
+	)
+}
+
+func (d *delayedPointClient) Close() error {
+	return d.client.Close()
+}
