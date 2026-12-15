@@ -109,33 +109,78 @@ func NewLoader(interfaces []string) (*Loader, error) {
 	}, nil
 }
 
-func (l *Loader) Start(ctx context.Context, handler func([]byte)) error {
+func (l *Loader) Start(
+	ctx context.Context,
+	handler func([]byte),
+) error {
 	watchDone := make(chan struct{})
+	watchExited := make(chan struct{})
+
+	var shutdownErr error
 
 	go func() {
+		defer close(watchExited)
+
 		select {
 		case <-ctx.Done():
-			l.closeReader()
+			// Stop producing events before draining.
+			if err := l.detachLinks(); err != nil {
+				shutdownErr = fmt.Errorf(
+					"detach XDP during shutdown: %w",
+					err,
+				)
+
+				l.closeReader()
+				return
+			}
+
+			// Wake the reader and consume pending events.
+			if err := l.reader.Flush(); err != nil {
+				shutdownErr = fmt.Errorf(
+					"flush ring buffer: %w",
+					err,
+				)
+
+				l.closeReader()
+				return
+			}
+
 		case <-watchDone:
 		}
 	}()
 
-	defer close(watchDone)
-
 	var record ringbuf.Record
+	var readErr error
 
 	for {
 		err := l.reader.ReadInto(&record)
+
 		if err != nil {
-			if errors.Is(err, ringbuf.ErrClosed) {
-				return nil
+			switch {
+			case errors.Is(err, ringbuf.ErrFlushed):
+				// Pending samples have been consumed.
+
+			case errors.Is(err, ringbuf.ErrClosed):
+				// Reader was explicitly closed.
+
+			default:
+				readErr = fmt.Errorf(
+					"read from ring buffer: %w",
+					err,
+				)
 			}
 
-			return fmt.Errorf("read from ring buffer: %w", err)
+			break
 		}
 
 		handler(record.RawSample)
 	}
+
+	// Wait for the shutdown watcher before returning.
+	close(watchDone)
+	<-watchExited
+
+	return errors.Join(readErr, shutdownErr)
 }
 
 func (l *Loader) Stats() (XDPStats, error) {
@@ -181,11 +226,9 @@ func (l *Loader) closeReader() {
 	})
 }
 
-// Stop stops userspace ring-buffer reading and detaches the XDP program.
-// The eBPF maps remain open so final statistics can still be read.
-func (l *Loader) Stop() error {
-	l.closeReader()
-
+// detachLinks stops XDP event production while keeping
+// the ring-buffer reader and eBPF maps open.
+func (l *Loader) detachLinks() error {
 	l.linkClose.Do(func() {
 		var errs []error
 
@@ -196,7 +239,9 @@ func (l *Loader) Stop() error {
 
 			if err := attached.Close(); err != nil {
 				errs = append(errs, fmt.Errorf(
-					"detach XDP link %d: %w", i, err,
+					"detach XDP link %d: %w",
+					i,
+					err,
 				))
 			}
 		}
@@ -204,19 +249,32 @@ func (l *Loader) Stop() error {
 		l.linkCloseErr = errors.Join(errs...)
 	})
 
-	var errs []error
+	return l.linkCloseErr
+}
+
+// Stop stops userspace ring-buffer reading and detaches the XDP program.
+// The eBPF maps remain open so final statistics can still be read.
+// Stop detaches XDP and closes the ring-buffer reader.
+// For graceful shutdown, cancel the Start context and
+// wait for Start to return before calling Stop.
+//
+// The eBPF maps remain open so final statistics can
+// still be read.
+func (l *Loader) Stop() error {
+	detachErr := l.detachLinks()
+
+	l.closeReader()
+
+	var readerErr error
 
 	if l.closeErr != nil {
-		errs = append(errs, fmt.Errorf(
-			"close ring buffer reader: %w", l.closeErr,
-		))
+		readerErr = fmt.Errorf(
+			"close ring buffer reader: %w",
+			l.closeErr,
+		)
 	}
 
-	if l.linkCloseErr != nil {
-		errs = append(errs, l.linkCloseErr)
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(detachErr, readerErr)
 }
 
 // Close releases the eBPF maps and programs.
