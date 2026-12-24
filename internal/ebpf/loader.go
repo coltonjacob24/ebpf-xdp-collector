@@ -252,8 +252,6 @@ func (l *Loader) detachLinks() error {
 	return l.linkCloseErr
 }
 
-// Stop stops userspace ring-buffer reading and detaches the XDP program.
-// The eBPF maps remain open so final statistics can still be read.
 // Stop detaches XDP and closes the ring-buffer reader.
 // For graceful shutdown, cancel the Start context and
 // wait for Start to return before calling Stop.
