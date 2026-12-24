@@ -38,6 +38,7 @@ type Config struct {
 	Interfaces []string        `yaml:"interfaces"`
 	Influx     InfluxConfig    `yaml:"influx"`
 	LogLevel   string          `yaml:"log_level"`
+	Telemetry  TelemetryConfig `yaml:"telemetry"`
 }
 
 // Load reads and validates the collector configuration.
@@ -50,7 +51,10 @@ func Load(filePath string) (*Config, error) {
 		)
 	}
 
-	var cfg Config
+	cfg := Config{
+		LogLevel:  "info",
+		Telemetry: defaultTelemetryConfig(),
+	}
 
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf(
@@ -82,6 +86,10 @@ func (cfg *Config) validate() error {
 				i,
 			)
 		}
+	}
+
+	if err := cfg.validateTelemetry(); err != nil {
+		return err
 	}
 
 	switch cfg.Collector.Mode {

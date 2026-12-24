@@ -7,7 +7,24 @@ interfaces:
   - "" # Replace with first network interface
   # - "" # Optional additional interface
 
+# Minimum diagnostic log level: debug, info, or warn.
+# Error events are not affected by this setting.
 log_level: info
+
+telemetry:
+  # file: asynchronous persistent diagnostic reporting
+  # discard: suppress diagnostics for benchmarking
+  mode: file
+
+  log_file: "logs/collector.log"
+  error_file: "logs/error.log"
+
+  # Independent bounded diagnostic queues.
+  log_channel_size: 4096
+  error_channel_size: 1024
+
+  # Periodic collector statistics reporting interval.
+  stats_interval: 5s
 
 # Required only when collector.mode is influx.
 influx:
