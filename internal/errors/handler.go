@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/consumerstats"
 )
 
 // Result contains the final statistics of an error consumer.
@@ -23,10 +25,30 @@ func Error(
 	errChan <-chan ErrorEvent,
 	writer io.Writer,
 ) Result {
-	var result Result
+	return ErrorWithStats(errChan, writer, nil)
+}
+
+// ErrorWithStats consumes error events while maintaining
+// externally observable consumer statistics.
+//
+// A nil counters pointer creates private counters.
+// Supplied counters must be dedicated to this consumer
+// and initially unused.
+//
+// The caller owns the channel, writer, and counters.
+func ErrorWithStats(
+	errChan <-chan ErrorEvent,
+	writer io.Writer,
+	counters *consumerstats.Counters,
+) Result {
+	if counters == nil {
+		counters = &consumerstats.Counters{}
+	}
+
+	var lastError error
 
 	for event := range errChan {
-		result.Received++
+		counters.RecordReceived()
 
 		if event.Timestamp.IsZero() {
 			event.Timestamp = time.Now().UTC()
@@ -54,15 +76,22 @@ func Error(
 		}
 
 		if err != nil {
-			result.WriteErrors++
-			result.LastError = err
+			counters.RecordWriteError()
+			lastError = err
 			continue
 		}
 
-		result.Written++
+		counters.RecordWritten()
 	}
 
-	return result
+	stats := counters.Snapshot()
+
+	return Result{
+		Received:    stats.Received,
+		Written:     stats.Written,
+		WriteErrors: stats.WriteErrors,
+		LastError:   lastError,
+	}
 }
 
 // sanitize removes control characters from error records.
@@ -71,6 +100,7 @@ func sanitize(value string) string {
 		if r < 32 || r == 127 {
 			return ' '
 		}
+
 		return r
 	}, value)
 }
