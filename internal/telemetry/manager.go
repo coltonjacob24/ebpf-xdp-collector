@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/consumerstats"
 	apperrors "github.com/coltonjacob24/ebpf-xdp-collector/internal/errors"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/logging"
 )
@@ -28,7 +29,9 @@ type Manager struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	counters counters
+	counters    counters
+	logCounters consumerstats.Counters
+	errCounters consumerstats.Counters
 
 	logResult logging.Result
 	errResult apperrors.Result
@@ -136,18 +139,20 @@ func (m *Manager) start() {
 	go func() {
 		defer m.wg.Done()
 
-		m.logResult = logging.Log(
+		m.logResult = logging.LogWithStats(
 			m.logChan,
 			m.logFile,
+			&m.logCounters,
 		)
 	}()
 
 	go func() {
 		defer m.wg.Done()
 
-		m.errResult = apperrors.Error(
+		m.errResult = apperrors.ErrorWithStats(
 			m.errChan,
 			m.errFile,
+			&m.errCounters,
 		)
 	}()
 }
@@ -168,18 +173,27 @@ func (m *Manager) TryLog(event logging.LogEvent) bool {
 	select {
 	case m.logChan <- event:
 		m.counters.logsAccepted.Add(1)
+
+		updatePeak(
+			&m.counters.logQueuePeak,
+			len(m.logChan),
+		)
+
 		return true
 
 	default:
 		m.counters.logsDropped.Add(1)
+
+		updatePeak(
+			&m.counters.logQueuePeak,
+			len(m.logChan),
+		)
+
 		return false
 	}
 }
 
-// TryError submits an error without waiting for channel capacity.
-func (m *Manager) TryError(
-	event apperrors.ErrorEvent,
-) bool {
+func (m *Manager) TryError(event apperrors.ErrorEvent) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -191,44 +205,77 @@ func (m *Manager) TryError(
 	select {
 	case m.errChan <- event:
 		m.counters.errorsAccepted.Add(1)
+
+		updatePeak(
+			&m.counters.errorQueuePeak,
+			len(m.errChan),
+		)
+
 		return true
 
 	default:
 		m.counters.errorsDropped.Add(1)
+
+		updatePeak(
+			&m.counters.errorQueuePeak,
+			len(m.errChan),
+		)
+
 		return false
 	}
 }
 
-// Stats returns a concurrency-safe statistics snapshot.
+// Stats returns a live snapshot of telemetry activity.
 //
-// Consumer statistics become available after shutdown.
+// Individual counters are concurrency-safe, but the
+// complete snapshot is not transactionally consistent
+// while producers and consumers are active.
 func (m *Manager) Stats() Stats {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	stats := Stats{
-		LogsAccepted: m.counters.logsAccepted.Load(),
-		LogsDropped:  m.counters.logsDropped.Load(),
-		LogsRejected: m.counters.logsRejected.Load(),
+	logStats := m.logCounters.Snapshot()
+	errStats := m.errCounters.Snapshot()
 
-		ErrorsAccepted: m.counters.errorsAccepted.Load(),
-		ErrorsDropped:  m.counters.errorsDropped.Load(),
-		ErrorsRejected: m.counters.errorsRejected.Load(),
+	logDepth := len(m.logChan)
+	errDepth := len(m.errChan)
 
-		Closed: m.closed,
+	updatePeak(
+		&m.counters.logQueuePeak,
+		logDepth,
+	)
+
+	updatePeak(
+		&m.counters.errorQueuePeak,
+		errDepth,
+	)
+
+	return Stats{
+		LogsAccepted:   m.counters.logsAccepted.Load(),
+		LogsDropped:    m.counters.logsDropped.Load(),
+		LogsRejected:   m.counters.logsRejected.Load(),
+		LogsReceived:   logStats.Received,
+		LogsWritten:    logStats.Written,
+		LogWriteErrors: logStats.WriteErrors,
+
+		LogQueueDepth:    logDepth,
+		LogQueueCapacity: cap(m.logChan),
+		LogQueuePeak:     m.counters.logQueuePeak.Load(),
+
+		ErrorsAccepted:   m.counters.errorsAccepted.Load(),
+		ErrorsDropped:    m.counters.errorsDropped.Load(),
+		ErrorsRejected:   m.counters.errorsRejected.Load(),
+		ErrorsReceived:   errStats.Received,
+		ErrorsWritten:    errStats.Written,
+		ErrorWriteErrors: errStats.WriteErrors,
+
+		ErrorQueueDepth:    errDepth,
+		ErrorQueueCapacity: cap(m.errChan),
+		ErrorQueuePeak:     m.counters.errorQueuePeak.Load(),
+
+		Closed:   m.closed,
+		Finished: m.finished,
 	}
-
-	if m.finished {
-		stats.LogsReceived = m.logResult.Received
-		stats.LogsWritten = m.logResult.Written
-		stats.LogWriteErrors = m.logResult.WriteErrors
-
-		stats.ErrorsReceived = m.errResult.Received
-		stats.ErrorsWritten = m.errResult.Written
-		stats.ErrorWriteErrors = m.errResult.WriteErrors
-	}
-
-	return stats
 }
 
 // Close stops accepting events, drains both channels,
