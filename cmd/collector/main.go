@@ -145,7 +145,10 @@ func run() (runErr error) {
 			"INFLUX MODE: InfluxDB writes enabled",
 		)
 
-		influxWriter, err = influx.NewWriter(cfg.Influx)
+		influxWriter, err = influx.NewWriterWithReporter(
+			cfg.Influx,
+			diag.Reporter(),
+		)
 
 		if err != nil {
 			if closeErr := loader.Close(); closeErr != nil {

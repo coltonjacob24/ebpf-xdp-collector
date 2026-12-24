@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	influxdb3 "github.com/InfluxCommunity/influxdb3-go/v2/influxdb3"
+
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/config"
+	apperrors "github.com/coltonjacob24/ebpf-xdp-collector/internal/errors"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/logging"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/telemetry"
 )
 
 const (
@@ -61,6 +64,7 @@ var _ pointClient = (*influxdb3.Client)(nil)
 
 type Writer struct {
 	client        pointClient
+	reporter      telemetry.Reporter
 	queue         chan *influxdb3.Point
 	batchPipeline chan []*influxdb3.Point
 
@@ -84,7 +88,29 @@ type Writer struct {
 	queued, queueDropped, written, writeDropped, writeErrors atomic.Uint64
 }
 
+// NewWriter initializes an InfluxDB writer with
+// diagnostic reporting disabled.
 func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
+	return NewWriterWithReporter(
+		cfg,
+		telemetry.NewDiscardReporter(),
+	)
+}
+
+// NewWriterWithReporter initializes an InfluxDB writer
+// using the supplied diagnostic reporter.
+//
+// The caller retains ownership of the reporter.
+func NewWriterWithReporter(
+	cfg config.InfluxConfig,
+	reporter telemetry.Reporter,
+) (*Writer, error) {
+	if reporter == nil {
+		return nil, errors.New(
+			"influx diagnostic reporter is required",
+		)
+	}
+
 	cfg = normalizeWriterConfig(cfg)
 
 	client, err := influxdb3.New(influxdb3.ClientConfig{
@@ -127,7 +153,12 @@ func NewWriter(cfg config.InfluxConfig) (*Writer, error) {
 		)
 	}
 
-	return newWriterWithClient(cfg, client), nil
+	return newWriterWithClientReporter(
+		cfg,
+		client,
+		reporter,
+		defaultWriteTimeout,
+	), nil
 }
 
 // normalizeWriterConfig applies the writer's existing
@@ -175,8 +206,25 @@ func newWriterWithClientTimeout(
 	client pointClient,
 	writeTimeout time.Duration,
 ) *Writer {
+	return newWriterWithClientReporter(
+		cfg,
+		client,
+		telemetry.NewDiscardReporter(),
+		writeTimeout,
+	)
+}
+
+// newWriterWithClientReporter initializes the writer
+// and assigns its reporter before starting goroutines.
+func newWriterWithClientReporter(
+	cfg config.InfluxConfig,
+	client pointClient,
+	reporter telemetry.Reporter,
+	writeTimeout time.Duration,
+) *Writer {
 	w := &Writer{
-		client: client,
+		client:   client,
+		reporter: reporter,
 
 		queue: make(
 			chan *influxdb3.Point,
@@ -340,29 +388,45 @@ func (w *Writer) writeBatch(batch []*influxdb3.Point) {
 
 	duration := time.Since(started)
 
-	log.Printf(
-		"Influx flush: points=%d duration=%s queue_depth=%d batch_pipeline_depth=%d",
-		pointCount,
-		duration,
-		len(w.queue),
-		len(w.batchPipeline),
-	)
-
 	if err != nil {
 		w.writeErrors.Add(1)
-		w.writeDropped.Add(pointCount)
+		totalFailed := w.writeDropped.Add(pointCount)
 
-		log.Printf(
-			"InfluxDB batch write failed: points=%d total_failed=%d error=%v",
-			pointCount,
-			w.writeDropped.Load(),
-			err,
+		w.reporter.TryError(
+			apperrors.NewEvent(
+				apperrors.Recoverable,
+				"influx",
+				"write_batch",
+				fmt.Errorf(
+					"batch write failed: points=%d duration=%s total_failed=%d queue_depth=%d batch_pipeline_depth=%d: %w",
+					pointCount,
+					duration,
+					totalFailed,
+					len(w.queue),
+					len(w.batchPipeline),
+					err,
+				),
+			),
 		)
 
 		return
 	}
 
 	w.written.Add(pointCount)
+
+	w.reporter.TryLog(
+		logging.NewEvent(
+			logging.DEBUG,
+			"influx",
+			fmt.Sprintf(
+				"batch flushed: points=%d duration=%s queue_depth=%d batch_pipeline_depth=%d",
+				pointCount,
+				duration,
+				len(w.queue),
+				len(w.batchPipeline),
+			),
+		),
+	)
 }
 
 func (w *Writer) Stats() WriterStats {
