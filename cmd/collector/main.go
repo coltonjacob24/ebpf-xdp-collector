@@ -13,42 +13,28 @@ import (
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/clock"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/config"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/ebpf"
+	apperrors "github.com/coltonjacob24/ebpf-xdp-collector/internal/errors"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/influx"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/logging"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/processor"
 )
 
 func main() {
 	if err := run(); err != nil {
+		// Independent fallback for bootstrap, runtime,
+		// and telemetry shutdown failures.
 		log.Printf("collector stopped: %v", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run() (runErr error) {
 	cfg, err := config.Load("internal/config/config.yaml")
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	log.Printf(
-		"collector mode: %s",
-		cfg.Collector.Mode,
-	)
-
-	converter, err := clock.Calibrate(
-		clock.DefaultCalibrationSamples,
-	)
-	if err != nil {
-		return fmt.Errorf("calibrate system clock: %w", err)
-	}
-
-	log.Printf(
-		"clock calibrated: offset_ns=%d uncertainty_ns=%d samples=%d",
-		converter.OffsetNS(),
-		converter.UncertaintyNS(),
-		clock.DefaultCalibrationSamples,
-	)
-
+	// Register shutdown signals before initializing resources.
 	ctx, stopSignal := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -56,24 +42,106 @@ func run() error {
 	)
 	defer stopSignal()
 
+	// Initialize diagnostics before collection resources.
+	diag, err := newDiagnostics(cfg)
+	if err != nil {
+		return fmt.Errorf("initialize diagnostics: %w", err)
+	}
+
+	// Telemetry remains available until all normal
+	// collector cleanup operations have completed.
+	defer func() {
+		if runErr != nil {
+			diag.Error(
+				apperrors.Fatal,
+				"collector",
+				"run",
+				runErr,
+			)
+		} else {
+			diag.Log(
+				logging.INFO,
+				"collector",
+				"collector shutdown complete",
+			)
+		}
+
+		if closeErr := diag.Close(); closeErr != nil {
+			runErr = errors.Join(
+				runErr,
+				fmt.Errorf(
+					"close diagnostics: %w",
+					closeErr,
+				),
+			)
+		}
+	}()
+
+	diag.Log(
+		logging.INFO,
+		"collector",
+		"collector mode=%s telemetry_mode=%s log_level=%s stats_interval=%s",
+		cfg.Collector.Mode,
+		cfg.Telemetry.Mode,
+		cfg.LogLevel,
+		cfg.Telemetry.StatsInterval,
+	)
+
+	converter, err := clock.Calibrate(
+		clock.DefaultCalibrationSamples,
+	)
+	if err != nil {
+		return fmt.Errorf(
+			"calibrate system clock: %w",
+			err,
+		)
+	}
+
+	diag.Log(
+		logging.INFO,
+		"clock",
+		"clock calibrated: offset_ns=%d uncertainty_ns=%d samples=%d",
+		converter.OffsetNS(),
+		converter.UncertaintyNS(),
+		clock.DefaultCalibrationSamples,
+	)
+
+	if ctx.Err() != nil {
+		return nil
+	}
+
 	loader, err := ebpf.NewLoader(cfg.Interfaces)
 	if err != nil {
-		return fmt.Errorf("create eBPF loader: %w", err)
+		return fmt.Errorf(
+			"create eBPF loader: %w",
+			err,
+		)
 	}
+
+	diag.Log(
+		logging.INFO,
+		"ebpf",
+		"eBPF loader initialized: interfaces=%v",
+		cfg.Interfaces,
+	)
 
 	var eventWriter processor.EventWriter
 	var influxWriter *influx.Writer
 
 	switch cfg.Collector.Mode {
 	case config.ModeDiscard:
-		log.Println(
+		diag.Log(
+			logging.INFO,
+			"collector",
 			"DIAGNOSTIC MODE: InfluxDB writes disabled",
 		)
 
 		eventWriter = processor.NewDiscardWriter()
 
 	case config.ModeInflux:
-		log.Println(
+		diag.Log(
+			logging.INFO,
+			"collector",
 			"INFLUX MODE: InfluxDB writes enabled",
 		)
 
@@ -113,17 +181,23 @@ func run() error {
 
 	proc := processor.New(eventWriter, converter)
 
-	log.Printf(
+	diag.Log(
+		logging.INFO,
+		"collector",
 		"starting metadata collector on interfaces: %v",
 		cfg.Interfaces,
 	)
 
 	startDone := make(chan error, 1)
+
 	go func() {
 		startDone <- loader.Start(ctx, proc.HandleEvent)
 	}()
 
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(
+		cfg.Telemetry.StatsInterval,
+	)
+	defer ticker.Stop()
 
 	var startErr error
 
@@ -134,11 +208,23 @@ collection:
 			break collection
 
 		case <-ticker.C:
-			reportStats("periodic", loader, proc, influxWriter)
+			reportStats(
+				diag,
+				"periodic",
+				loader,
+				proc,
+				influxWriter,
+			)
 		}
 	}
 
 	ticker.Stop()
+
+	diag.Log(
+		logging.INFO,
+		"collector",
+		"collection stopped; beginning resource cleanup",
+	)
 
 	// Stop reading and detach XDP, but keep the maps open.
 	stopErr := loader.Stop()
@@ -151,14 +237,22 @@ collection:
 		context.Background(),
 		30*time.Second,
 	)
+
 	var writerCloseErr error
 
 	if influxWriter != nil {
+		diag.Log(
+			logging.INFO,
+			"influx",
+			"draining database writer",
+		)
+
 		writerCloseErr = influxWriter.Close(shutdownCtx)
 	}
+
 	cancel()
 
-	// Read userspace counters after the writer has finished flushing.
+	// Read userspace counters after the writer close attempt.
 	processorStats := proc.Stats()
 
 	var writerStats influx.WriterStats
@@ -167,24 +261,32 @@ collection:
 		writerStats = influxWriter.Stats()
 	}
 
-	log.Printf(
-		"\n\n---SHUTDOWN---\n"+
-			"xdp_seen=%d\n"+
-			"xdp_parsed=%d\n"+
-			"xdp_parse_failed=%d\n"+
-			"sampling_skipped=%d\n"+
-			"sample_counter=%d\n"+
-			"ringbuf_reserve_failed=%d\n"+
-			"events_submitted=%d\n"+
-			"events_received=%d\n"+
-			"parse_errors=%d\n"+
-			"timestamp_errors=%d\n"+
-			"processor_write_errors=%d\n"+
-			"queued=%d\n"+
-			"queue_dropped=%d\n"+
-			"influx_written=%d\n"+
-			"influx_write_dropped=%d\n"+
-			"influx_write_errors=%d\n",
+	// A failed kernel statistics read must not be
+	// mistaken for a valid zero-valued snapshot.
+	diag.Log(
+		logging.INFO,
+		"statistics",
+		"shutdown "+
+			"xdp_stats_valid=%t "+
+			"writer_close_ok=%t "+
+			"xdp_seen=%d "+
+			"xdp_parsed=%d "+
+			"xdp_parse_failed=%d "+
+			"sampling_skipped=%d "+
+			"sample_counter=%d "+
+			"ringbuf_reserve_failed=%d "+
+			"events_submitted=%d "+
+			"events_received=%d "+
+			"parse_errors=%d "+
+			"timestamp_errors=%d "+
+			"processor_write_errors=%d "+
+			"queued=%d "+
+			"queue_dropped=%d "+
+			"influx_written=%d "+
+			"influx_write_dropped=%d "+
+			"influx_write_errors=%d",
+		xdpStatsErr == nil,
+		writerCloseErr == nil,
 		finalXDPStats.PacketsSeen,
 		finalXDPStats.PacketsParsed,
 		finalXDPStats.ParseFailed,
@@ -211,32 +313,52 @@ collection:
 	if startErr != nil {
 		shutdownErrors = append(
 			shutdownErrors,
-			fmt.Errorf("run collector: %w", startErr),
+			fmt.Errorf(
+				"run collector: %w",
+				startErr,
+			),
 		)
 	}
+
 	if stopErr != nil {
-		shutdownErrors = append(shutdownErrors, stopErr)
+		shutdownErrors = append(
+			shutdownErrors,
+			stopErr,
+		)
 	}
+
 	if xdpStatsErr != nil {
 		shutdownErrors = append(
 			shutdownErrors,
-			fmt.Errorf("read final XDP statistics: %w", xdpStatsErr),
+			fmt.Errorf(
+				"read final XDP statistics: %w",
+				xdpStatsErr,
+			),
 		)
 	}
+
 	if writerCloseErr != nil {
 		shutdownErrors = append(
 			shutdownErrors,
-			fmt.Errorf("close InfluxDB writer: %w", writerCloseErr),
+			fmt.Errorf(
+				"close InfluxDB writer: %w",
+				writerCloseErr,
+			),
 		)
 	}
+
 	if loaderCloseErr != nil {
-		shutdownErrors = append(shutdownErrors, loaderCloseErr)
+		shutdownErrors = append(
+			shutdownErrors,
+			loaderCloseErr,
+		)
 	}
 
 	return errors.Join(shutdownErrors...)
 }
 
 func reportStats(
+	diag *diagnostics,
 	label string,
 	loader *ebpf.Loader,
 	proc *processor.Processor,
@@ -244,11 +366,16 @@ func reportStats(
 ) {
 	xdpStats, err := loader.Stats()
 	if err != nil {
-		log.Printf(
-			"%s: read XDP statistics: %v",
+		diag.Error(
+			apperrors.Recoverable,
+			"statistics",
 			label,
-			err,
+			fmt.Errorf(
+				"read XDP statistics: %w",
+				err,
+			),
 		)
+
 		return
 	}
 
@@ -260,24 +387,26 @@ func reportStats(
 		writerStats = writer.Stats()
 	}
 
-	log.Printf(
-		"%s:\n"+
-			"xdp_seen=%d\n"+
-			"xdp_parsed=%d\n"+
-			"xdp_parse_failed=%d\n"+
-			"sampling_skipped=%d\n"+
-			"sample_counter=%d\n"+
-			"ringbuf_reserve_failed=%d\n"+
-			"events_submitted=%d\n"+
-			"events_received=%d\n"+
-			"parse_errors=%d\n"+
-			"timestamp_errors=%d\n"+
-			"processor_write_errors=%d\n"+
-			"queued=%d\n"+
-			"queue_dropped=%d\n"+
-			"influx_written=%d\n"+
-			"influx_write_dropped=%d\n"+
-			"influx_write_errors=%d\n",
+	diag.Log(
+		logging.INFO,
+		"statistics",
+		"%s "+
+			"xdp_seen=%d "+
+			"xdp_parsed=%d "+
+			"xdp_parse_failed=%d "+
+			"sampling_skipped=%d "+
+			"sample_counter=%d "+
+			"ringbuf_reserve_failed=%d "+
+			"events_submitted=%d "+
+			"events_received=%d "+
+			"parse_errors=%d "+
+			"timestamp_errors=%d "+
+			"processor_write_errors=%d "+
+			"queued=%d "+
+			"queue_dropped=%d "+
+			"influx_written=%d "+
+			"influx_write_dropped=%d "+
+			"influx_write_errors=%d",
 		label,
 		xdpStats.PacketsSeen,
 		xdpStats.PacketsParsed,
