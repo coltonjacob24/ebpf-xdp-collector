@@ -13,9 +13,10 @@ import (
 // diagnostics owns the application's reporting configuration
 // and telemetry lifecycle.
 type diagnostics struct {
-	manager  *telemetry.Manager
-	reporter *telemetry.FilterReporter
-	discard  bool
+	manager         *telemetry.Manager
+	reporter        *telemetry.FilterReporter
+	discardReporter *telemetry.CountingDiscardReporter
+	discard         bool
 }
 
 // newDiagnostics initializes application diagnostic reporting.
@@ -46,7 +47,8 @@ func newDiagnostics(cfg *config.Config) (*diagnostics, error) {
 
 	case config.TelemetryDiscard:
 		d.discard = true
-		reporter = telemetry.NewDiscardReporter()
+		d.discardReporter = telemetry.NewCountingDiscardReporter()
+		reporter = d.discardReporter
 
 	default:
 		return nil, fmt.Errorf(
@@ -74,26 +76,20 @@ func newDiagnostics(cfg *config.Config) (*diagnostics, error) {
 
 // Log submits a formatted diagnostic message.
 //
-// Messages below the configured minimum are not constructed.
+// Suppressed messages are counted without formatting.
 func (d *diagnostics) Log(
 	level logging.Level,
 	component string,
 	format string,
 	args ...any,
 ) bool {
-	if !level.Valid() {
-		return false
-	}
-
-	if d.discard || !d.reporter.Enabled(level) {
-		return true
-	}
-
-	return d.reporter.TryLog(logging.NewEvent(
+	return d.reporter.TryLogLazy(
 		level,
 		component,
-		fmt.Sprintf(format, args...),
-	))
+		func() string {
+			return fmt.Sprintf(format, args...)
+		},
+	)
 }
 
 // Error submits an application error.
@@ -150,13 +146,33 @@ func (d *diagnostics) Close() error {
 	return d.manager.Close()
 }
 
-// Stats returns telemetry manager statistics.
+// Stats combines reporter and manager statistics.
 //
-// Discard mode has no manager or persistent statistics.
+// Discard mode reports intentional suppression without
+// creating a telemetry manager or persistent files.
 func (d *diagnostics) Stats() telemetry.Stats {
-	if d.manager == nil {
-		return telemetry.Stats{}
+	var stats telemetry.Stats
+
+	if d.manager != nil {
+		stats = d.manager.Stats()
 	}
 
-	return d.manager.Stats()
+	reporterStats := d.reporter.Stats()
+
+	stats.LogsAttempted = reporterStats.LogsAttempted
+	stats.LogsFiltered = reporterStats.LogsFiltered
+	stats.LogsInvalid = reporterStats.LogsInvalid
+	stats.LogsForwarded = reporterStats.LogsForwarded
+
+	stats.ErrorsAttempted = reporterStats.ErrorsAttempted
+	stats.ErrorsForwarded = reporterStats.ErrorsForwarded
+
+	if d.discardReporter != nil {
+		discardStats := d.discardReporter.Stats()
+
+		stats.LogsDiscarded = discardStats.LogsDiscarded
+		stats.ErrorsDiscarded = discardStats.ErrorsDiscarded
+	}
+
+	return stats
 }

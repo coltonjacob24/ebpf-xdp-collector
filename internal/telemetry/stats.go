@@ -7,6 +7,16 @@ import "sync/atomic"
 // Live snapshots are concurrency-safe but are not
 // guaranteed to represent a single atomic transaction.
 type Stats struct {
+	LogsAttempted uint64
+	LogsFiltered  uint64
+	LogsInvalid   uint64
+	LogsForwarded uint64
+	LogsDiscarded uint64
+
+	ErrorsAttempted uint64
+	ErrorsForwarded uint64
+	ErrorsDiscarded uint64
+
 	LogsAccepted   uint64
 	LogsDropped    uint64
 	LogsRejected   uint64
