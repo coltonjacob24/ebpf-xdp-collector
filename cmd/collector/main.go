@@ -203,6 +203,7 @@ func run() (runErr error) {
 	defer ticker.Stop()
 
 	var startErr error
+	var saturation saturationMonitor
 
 collection:
 	for {
@@ -223,7 +224,11 @@ collection:
 				diag,
 				"periodic",
 			)
-		}
+
+			reportSaturation(
+				diag,
+				&saturation,
+			)
 	}
 
 	ticker.Stop()
