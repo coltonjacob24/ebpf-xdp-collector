@@ -229,6 +229,7 @@ collection:
 				diag,
 				&saturation,
 			)
+		}
 	}
 
 	ticker.Stop()
