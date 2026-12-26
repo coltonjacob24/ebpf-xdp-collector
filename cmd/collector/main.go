@@ -218,6 +218,11 @@ collection:
 				proc,
 				influxWriter,
 			)
+
+			reportTelemetryStats(
+				diag,
+				"periodic",
+			)
 		}
 	}
 
