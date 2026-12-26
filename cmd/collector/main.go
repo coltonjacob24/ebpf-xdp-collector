@@ -48,6 +48,10 @@ func run() (runErr error) {
 		return fmt.Errorf("initialize diagnostics: %w", err)
 	}
 
+	// Retain access to writer lifecycle information
+	// during deferred telemetry shutdown.
+	var influxWriter *influx.Writer
+
 	// Telemetry remains available until all normal
 	// collector cleanup operations have completed.
 	defer func() {
@@ -62,16 +66,47 @@ func run() (runErr error) {
 			diag.Log(
 				logging.INFO,
 				"collector",
-				"collector shutdown complete",
+				"collector resource cleanup complete; closing telemetry",
 			)
 		}
 
-		if closeErr := diag.Close(); closeErr != nil {
+		// Close and drain the diagnostic consumers.
+		closeErr := diag.Close()
+
+		if closeErr != nil {
 			runErr = errors.Join(
 				runErr,
 				fmt.Errorf(
 					"close diagnostics: %w",
 					closeErr,
+				),
+			)
+		}
+
+		// A writer shutdown timeout may leave workers
+		// capable of submitting additional diagnostics.
+		//
+		// Check completion before taking the snapshot.
+		producersStopped := influxWriter == nil ||
+			influxWriter.Finished()
+
+		// Capture statistics after telemetry closure.
+		finalStats := diag.Stats()
+
+		// Emit the final summary independently of the
+		// asynchronous diagnostic infrastructure.
+		if summaryErr := reportTelemetryShutdown(
+			os.Stderr,
+			cfg.Telemetry.Mode,
+			finalStats,
+			producersStopped,
+			closeErr,
+		); summaryErr != nil {
+			runErr = errors.Join(
+				runErr,
+				fmt.Errorf(
+					"final telemetry accounting: %w",
+					summaryErr,
 				),
 			)
 		}
@@ -126,7 +161,6 @@ func run() (runErr error) {
 	)
 
 	var eventWriter processor.EventWriter
-	var influxWriter *influx.Writer
 
 	switch cfg.Collector.Mode {
 	case config.ModeDiscard:

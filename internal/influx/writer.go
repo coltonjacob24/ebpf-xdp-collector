@@ -439,6 +439,20 @@ func (w *Writer) Stats() WriterStats {
 	}
 }
 
+// Finished reports whether the assembler, database workers,
+// and client shutdown operations have completed.
+//
+// Finished does not indicate whether shutdown succeeded.
+// Close must be used to obtain the shutdown result.
+func (w *Writer) Finished() bool {
+	select {
+	case <-w.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // Close stops accepting new events and waits for all
 // accepted events to finish processing.
 //
