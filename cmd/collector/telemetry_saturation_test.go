@@ -36,41 +36,8 @@ func (r *saturationTestReporter) TryError(
 
 var _ telemetry.Reporter = (*saturationTestReporter)(nil)
 
-func TestCounterDelta(t *testing.T) {
-	tests := []struct {
-		name     string
-		current  uint64
-		previous uint64
-		expected uint64
-	}{
-		{"zero", 0, 0, 0},
-		{"unchanged", 100, 100, 0},
-		{"increase", 150, 100, 50},
-		{"regression", 3, 500, 0},
-		{"reset", 0, 500, 0},
-		{"maximum", ^uint64(0), 0, ^uint64(0)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := counterDelta(
-				tt.current,
-				tt.previous,
-			)
-
-			if got != tt.expected {
-				t.Errorf(
-					"got %d, expected %d",
-					got,
-					tt.expected,
-				)
-			}
-		})
-	}
-}
-
 func TestSaturationMonitorNoDrops(t *testing.T) {
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	reporter := &saturationTestReporter{}
 
@@ -101,7 +68,7 @@ func TestSaturationMonitorChannelDrops(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var monitor saturationMonitor
+			var monitor telemetry.SaturationMonitor
 
 			reporter := &saturationTestReporter{}
 
@@ -135,8 +102,8 @@ func TestSaturationMonitorChannelDrops(t *testing.T) {
 				)
 			}
 
-			expected := formatSaturationWarning(
-				saturationDelta{
+			expected := telemetry.FormatSaturationWarning(
+				telemetry.SaturationDelta{
 					LogsDropped:        tt.logs,
 					ErrorsDropped:      tt.errors,
 					TotalLogsDropped:   tt.logs,
@@ -157,7 +124,7 @@ func TestSaturationMonitorChannelDrops(t *testing.T) {
 }
 
 func TestSaturationMonitorHistoricalDrops(t *testing.T) {
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	reporter := &saturationTestReporter{}
 
@@ -195,7 +162,7 @@ func TestSaturationMonitorHistoricalDrops(t *testing.T) {
 }
 
 func TestSaturationMonitorSustainedDrops(t *testing.T) {
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	reporter := &saturationTestReporter{}
 
@@ -240,7 +207,7 @@ func TestSaturationMonitorSustainedDrops(t *testing.T) {
 }
 
 func TestSaturationMonitorRejectedWarning(t *testing.T) {
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	reporter := &saturationTestReporter{
 		reject: true,
@@ -311,7 +278,7 @@ func TestSaturationMonitorRejectedWarning(t *testing.T) {
 }
 
 func TestSaturationMonitorCounterRegression(t *testing.T) {
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	reporter := &saturationTestReporter{}
 
@@ -363,7 +330,7 @@ func TestSaturationMonitorCounterRegression(t *testing.T) {
 }
 
 func TestFormatSaturationWarning(t *testing.T) {
-	delta := saturationDelta{
+	delta := telemetry.SaturationDelta{
 		LogsDropped:        120,
 		ErrorsDropped:      3,
 		TotalLogsDropped:   240,
@@ -376,7 +343,7 @@ func TestFormatSaturationWarning(t *testing.T) {
 		"total_logs_dropped=240 " +
 		"total_errors_dropped=6"
 
-	got := formatSaturationWarning(delta)
+	got := telemetry.FormatSaturationWarning(delta)
 
 	if got != expected {
 		t.Errorf(
@@ -406,7 +373,7 @@ func TestSaturationMonitorWarnLevel(t *testing.T) {
 		}
 	})
 
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	// INFO reports should be suppressed.
 	if !reportTelemetryStats(d, "periodic") {
@@ -476,7 +443,7 @@ func TestReportSaturationFile(t *testing.T) {
 		}
 	})
 
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	attempted, accepted := reportSaturation(
 		d,
@@ -511,7 +478,7 @@ func TestReportSaturationDiscard(t *testing.T) {
 		}
 	})
 
-	var monitor saturationMonitor
+	var monitor telemetry.SaturationMonitor
 
 	for i := 0; i < 100; i++ {
 		attempted, accepted := reportSaturation(
