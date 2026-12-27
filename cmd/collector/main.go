@@ -17,6 +17,7 @@ import (
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/influx"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/logging"
 	"github.com/coltonjacob24/ebpf-xdp-collector/internal/processor"
+	"github.com/coltonjacob24/ebpf-xdp-collector/internal/telemetry"
 )
 
 func main() {
@@ -237,7 +238,7 @@ func run() (runErr error) {
 	defer ticker.Stop()
 
 	var startErr error
-	var saturation saturationMonitor
+	var saturation telemetry.SaturationMonitor
 
 collection:
 	for {
