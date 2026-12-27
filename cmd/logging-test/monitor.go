@@ -44,8 +44,25 @@ func reportPeriodic(
 		return
 	}
 
+	reportSaturation(
+		d.Stats(),
+		d.reporter,
+		monitor,
+		stats,
+	)
+}
+
+// reportSaturation evaluates a statistics snapshot and
+// accounts for the resulting warning submission.
+func reportSaturation(
+	snapshot telemetry.Stats,
+	reporter telemetry.Reporter,
+	monitor *telemetry.SaturationMonitor,
+	stats *reportingStats,
+) {
 	attempted, accepted := monitor.Check(
-		d.Stats(), d.reporter,
+		snapshot,
+		reporter,
 	)
 
 	if attempted {
