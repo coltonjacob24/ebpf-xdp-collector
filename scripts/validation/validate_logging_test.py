@@ -208,7 +208,7 @@ def validate(directory, mode, expected_logs, expected_errors,
             saturation_records = [
                 line for line in logs
                 if "[telemetry] diagnostic saturation:" in line
-            ]            
+            ]
 
             check("All log records classified",
                   len(workload_records) +
@@ -216,17 +216,17 @@ def validate(directory, mode, expected_logs, expected_errors,
                   len(saturation_records) == len(logs))
 
             workload_identities = [
-   		  re.search(
-        	      r"\[producer-(\d+)\] message=(\d+)$",
+          re.search(
+                  r"\[producer-(\d+)\] message=(\d+)$",
                       line
-    		  ).groups()
+              ).groups()
                   for line in workload_records
             ]
 
             check("No duplicate workload log records",
                   len(set(workload_identities))
                   == len(workload_identities))
-                                       
+
             check("Persisted periodic count bounded",
                   len(periodic_records) <= periodic)
 
@@ -317,4 +317,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-

@@ -284,4 +284,3 @@ echo "Evidence archive: $ARCHIVE"
 echo "Suite exit code: $RESULT"
 
 exit "$RESULT"
-
