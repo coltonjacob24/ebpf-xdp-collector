@@ -99,3 +99,12 @@ generate-abi-fixtures: $(ABI_FIXTURE_GENERATOR)
 $(ABI_FIXTURE_GENERATOR): bpf/tests/abi_fixture_generator.c bpf/xdp_collector.h
 	mkdir -p bin
 	$(CLANG) $(HOST_CFLAGS) -Ibpf $< -o $@
+
+.PHONY: logging-test validate-logging
+
+logging-test:
+	mkdir -p bin
+	go build -o bin/logging-test ./cmd/logging-test
+
+validate-logging:
+	bash scripts/validation/run_logging_validation.sh
