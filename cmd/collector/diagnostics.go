@@ -151,28 +151,9 @@ func (d *diagnostics) Close() error {
 // Discard mode reports intentional suppression without
 // creating a telemetry manager or persistent files.
 func (d *diagnostics) Stats() telemetry.Stats {
-	var stats telemetry.Stats
-
-	if d.manager != nil {
-		stats = d.manager.Stats()
-	}
-
-	reporterStats := d.reporter.Stats()
-
-	stats.LogsAttempted = reporterStats.LogsAttempted
-	stats.LogsFiltered = reporterStats.LogsFiltered
-	stats.LogsInvalid = reporterStats.LogsInvalid
-	stats.LogsForwarded = reporterStats.LogsForwarded
-
-	stats.ErrorsAttempted = reporterStats.ErrorsAttempted
-	stats.ErrorsForwarded = reporterStats.ErrorsForwarded
-
-	if d.discardReporter != nil {
-		discardStats := d.discardReporter.Stats()
-
-		stats.LogsDiscarded = discardStats.LogsDiscarded
-		stats.ErrorsDiscarded = discardStats.ErrorsDiscarded
-	}
-
-	return stats
+	return telemetry.Snapshot(
+		d.manager,
+		d.reporter,
+		d.discardReporter,
+	)
 }
