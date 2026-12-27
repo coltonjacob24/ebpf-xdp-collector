@@ -74,7 +74,7 @@ func TestFormatTelemetryStats(t *testing.T) {
 		"closed=true " +
 		"finished=false"
 
-	got := formatTelemetryStats("periodic", stats)
+	got := telemetry.FormatStats("periodic", stats)
 
 	if got != expected {
 		t.Fatalf(
@@ -96,7 +96,7 @@ func TestFormatTelemetryStats(t *testing.T) {
 }
 
 func TestFormatTelemetryStatsZero(t *testing.T) {
-	got := formatTelemetryStats(
+	got := telemetry.FormatStats(
 		"periodic",
 		telemetry.Stats{},
 	)
