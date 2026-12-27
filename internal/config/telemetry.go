@@ -11,11 +11,11 @@ import (
 )
 
 // TelemetryMode identifies the diagnostic reporting destination.
-type TelemetryMode string
+type TelemetryMode = telemetry.Mode
 
 const (
-	TelemetryFile    TelemetryMode = "file"
-	TelemetryDiscard TelemetryMode = "discard"
+	TelemetryFile    = telemetry.ModeFile
+	TelemetryDiscard = telemetry.ModeDiscard
 )
 
 // TelemetryConfig contains application diagnostic settings.
