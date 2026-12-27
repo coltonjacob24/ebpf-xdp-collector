@@ -38,45 +38,10 @@ func validShutdownStats() telemetry.Stats {
 	}
 }
 
-func TestReconciles(t *testing.T) {
-	max := ^uint64(0)
-
-	tests := []struct {
-		name       string
-		total      uint64
-		components []uint64
-		want       bool
-	}{
-		{"zero", 0, nil, true},
-		{"exact", 100, []uint64{20, 30, 50}, true},
-		{"under", 100, []uint64{20, 30}, false},
-		{"over", 100, []uint64{60, 50}, false},
-		{"maximum", max, []uint64{max - 1, 1}, true},
-		{"overflow", 0, []uint64{max, 1}, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := reconciles(
-				tt.total,
-				tt.components...,
-			)
-
-			if got != tt.want {
-				t.Fatalf(
-					"reconciles=%t; want %t",
-					got,
-					tt.want,
-				)
-			}
-		})
-	}
-}
-
 func TestValidateTelemetryAccountingFile(t *testing.T) {
 	stats := validShutdownStats()
 
-	if err := validateTelemetryAccounting(
+	if err := telemetry.ValidateAccounting(
 		config.TelemetryFile,
 		stats,
 		true,
@@ -102,7 +67,7 @@ func TestValidateTelemetryAccountingLosses(t *testing.T) {
 	stats.ErrorsWritten = 6
 	stats.ErrorWriteErrors = 1
 
-	if err := validateTelemetryAccounting(
+	if err := telemetry.ValidateAccounting(
 		config.TelemetryFile,
 		stats,
 		true,
@@ -126,7 +91,7 @@ func TestValidateTelemetryAccountingDiscard(t *testing.T) {
 		ErrorsDiscarded: 10,
 	}
 
-	if err := validateTelemetryAccounting(
+	if err := telemetry.ValidateAccounting(
 		config.TelemetryDiscard,
 		stats,
 		true,
@@ -253,7 +218,7 @@ func TestValidateTelemetryAccountingViolations(t *testing.T) {
 			stats := validShutdownStats()
 			tt.change(&stats)
 
-			err := validateTelemetryAccounting(
+			err := telemetry.ValidateAccounting(
 				config.TelemetryFile,
 				stats,
 				true,
@@ -274,7 +239,7 @@ func TestValidateTelemetryAccountingViolations(t *testing.T) {
 func TestValidateTelemetryAccountingActiveProducers(
 	t *testing.T,
 ) {
-	err := validateTelemetryAccounting(
+	err := telemetry.ValidateAccounting(
 		config.TelemetryFile,
 		validShutdownStats(),
 		false,
@@ -292,7 +257,7 @@ func TestValidateTelemetryAccountingActiveProducers(
 func TestValidateTelemetryAccountingInvalidMode(
 	t *testing.T,
 ) {
-	err := validateTelemetryAccounting(
+	err := telemetry.ValidateAccounting(
 		config.TelemetryMode("invalid"),
 		telemetry.Stats{},
 		true,
@@ -334,7 +299,7 @@ func TestReportTelemetryShutdownFile(t *testing.T) {
 
 	var output bytes.Buffer
 
-	err = reportTelemetryShutdown(
+	err = telemetry.ReportShutdown(
 		&output,
 		config.TelemetryFile,
 		before,
@@ -438,7 +403,7 @@ func TestReportTelemetryShutdownOutcomes(t *testing.T) {
 
 			var output bytes.Buffer
 
-			err := reportTelemetryShutdown(
+			err := telemetry.ReportShutdown(
 				&output,
 				config.TelemetryFile,
 				stats,
@@ -486,7 +451,7 @@ func (shutdownShortWriter) Write(
 func TestReportTelemetryShutdownOutputFailure(t *testing.T) {
 	expected := errors.New("output unavailable")
 
-	err := reportTelemetryShutdown(
+	err := telemetry.ReportShutdown(
 		shutdownFailWriter{err: expected},
 		config.TelemetryFile,
 		validShutdownStats(),
@@ -500,7 +465,7 @@ func TestReportTelemetryShutdownOutputFailure(t *testing.T) {
 }
 
 func TestReportTelemetryShutdownShortWrite(t *testing.T) {
-	err := reportTelemetryShutdown(
+	err := telemetry.ReportShutdown(
 		shutdownShortWriter{},
 		config.TelemetryFile,
 		validShutdownStats(),

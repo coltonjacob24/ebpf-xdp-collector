@@ -96,7 +96,7 @@ func run() (runErr error) {
 
 		// Emit the final summary independently of the
 		// asynchronous diagnostic infrastructure.
-		if summaryErr := reportTelemetryShutdown(
+		if summaryErr := telemetry.ReportShutdown(
 			os.Stderr,
 			cfg.Telemetry.Mode,
 			finalStats,
